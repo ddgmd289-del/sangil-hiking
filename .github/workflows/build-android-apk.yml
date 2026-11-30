@@ -286,7 +286,11 @@ jobs:
                       for (name in ordered) {
                           val component = android.content.ComponentName(packageName, "kr.sangil.myhiking.Launcher" + name)
                           val desired = if (name == season) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-                          if (pm.getComponentEnabledSetting(component) != desired) pm.setComponentEnabledSetting(component, desired, PackageManager.DONT_KILL_APP)
+                          val current = pm.getComponentEnabledSetting(component)
+                          val effective = if (current == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT) {
+                              if (name == "Winter") PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                          } else current
+                          if (effective != desired) pm.setComponentEnabledSetting(component, desired, PackageManager.DONT_KILL_APP)
                       }
                   } catch (e: Exception) { android.util.Log.w("SANGIL_ICON", "Seasonal icon update failed", e) }
               }
