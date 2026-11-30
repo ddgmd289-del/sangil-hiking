@@ -200,6 +200,20 @@ jobs:
               </application>
           </manifest>
           EOF
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          ns = '{http://schemas.android.com/apk/res/android}'
+          app = ET.parse('app/src/main/AndroidManifest.xml').getroot().find('application')
+          aliases = app.findall('activity-alias')
+          assert len(aliases) == 4
+          assert sum(a.get(ns+'enabled') == 'true' for a in aliases) == 1
+          for a in aliases:
+              assert a.get(ns+'targetActivity') == '.MainActivity'
+              assert Path('app/src/main/res/drawable', a.get(ns+'icon').split('/')[-1]+'.png').is_file()
+          assert not app.find('activity').findall("intent-filter/category[@"+ns+"name='android.intent.category.LAUNCHER']")
+          print('Seasonal launcher manifest and resources verified')
+          PY
           mkdir -p app/src/main/res/xml
           cat > app/src/main/res/xml/share_paths.xml <<'EOF'
           <paths xmlns:android="http://schemas.android.com/apk/res/android"><cache-path name="shared" path="shared/"/></paths>
