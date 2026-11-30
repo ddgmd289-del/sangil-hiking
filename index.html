@@ -391,7 +391,19 @@ function recoverNativeGps(){
    const start=Number(r.started),end=Number(r.ended);
    if(!Number.isFinite(start)||!Number.isFinite(end)||end<=start)return false;
    const inside=backupFixes.filter(p=>p.t>=start&&p.t<=end);
-   if(inside.length<3)return false;
+   if(inside.length<3){
+    // A short false pause may contain only one native fix. Require accurate
+    // bracketing fixes and two consistent moving legs, not later movement alone.
+    if(end-start>30000||inside.length!==1)return false;
+    const middle=inside[0];
+    const before=backupFixes.filter(p=>p.t<start).at(-1);
+    const after=backupFixes.find(p=>p.t>end);
+    if(!before||!after||[before,middle,after].some(p=>p.accuracy>10))return false;
+    const dt1=(middle.t-before.t)/1000,dt2=(after.t-middle.t)/1000;
+    if(dt1<=0||dt2<=0||dt1>30||dt2>30)return false;
+    const d1=km(before,middle),d2=km(middle,after),direct=km(before,after);
+    return d1>=.008&&d2>=.008&&d1/dt1<=.0033&&d2/dt2<=.0033&&direct>=.016&&direct>=.85*(d1+d2);
+   }
    let distance=0,steps=0;
    for(let i=1;i<inside.length;i++){
     const dt=(inside[i].t-inside[i-1].t)/1000;
