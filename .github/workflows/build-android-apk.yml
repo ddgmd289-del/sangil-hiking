@@ -91,7 +91,18 @@ jobs:
           from PIL import Image, ImageDraw
           cairosvg.svg2png(url='android-launcher-icon.svg',write_to='app/src/main/res/drawable/sangil_launcher.png',output_width=512,output_height=512)
           for season, color, symbol in [('spring','#ed579c','flower'),('summer','#39a95b','leaf'),('autumn','#e77828','leaf'),('winter','#4d9de0','snow')]:
-              im = Image.open('app/src/main/res/drawable/sangil_launcher.png').convert('RGBA')
+              from pathlib import Path
+              svg = Path('android-launcher-icon.svg').read_text()
+              palettes = {
+                  'spring': {'#38a84b':'#79b84e','#075c37':'#397a45','#d3f28a':'#f7a8d1'},
+                  'summer': {'#38a84b':'#28a966','#075c37':'#08634b','#83d4fb':'#54c9ef'},
+                  'autumn': {'#38a84b':'#e49a36','#075c37':'#9a4424','#116c40':'#a95428','#4fae4a':'#d77c30','#d3f28a':'#ffc45a'},
+                  'winter': {'#38a84b':'#a4c8e7','#075c37':'#406f9e','#116c40':'#426d9d','#4fae4a':'#d5eafa','#d3f28a':'#f1f8ff'},
+              }
+              for before, after in palettes[season].items():
+                  svg = svg.replace(before, after)
+              import io
+              im = Image.open(io.BytesIO(cairosvg.svg2png(bytestring=svg.encode(),output_width=512,output_height=512))).convert('RGBA')
               d = ImageDraw.Draw(im)
               d.ellipse((350,350,490,490), fill=color, outline='white', width=7)
               if symbol == 'flower':
