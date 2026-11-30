@@ -401,7 +401,7 @@ function recoverNativeGps(){
    }
    return steps>=3&&distance>=.06&&km(inside[0],inside.at(-1))>=.05;
   };
-  const autoPauseBlocks=r=>r.type==='auto'&&!((trip.points||[]).some(live=>live.t>Number(r.ended))||autoPauseHasWalkingEvidence(r));
+  const autoPauseBlocks=r=>r.type==='auto'&&!autoPauseHasWalkingEvidence(r);
   const recovered=[];
   for(const line of raw.split(/\r?\n/)){
    if(!line.trim())continue;
@@ -411,7 +411,7 @@ function recoverNativeGps(){
    const fix={lat:Number(p.lat),lon:Number(p.lng),alt:p.alt==null||p.alt===''||typeof p.alt==='boolean'||!Number.isFinite(Number(p.alt))?null:Number(p.alt),accuracy:Number(p.accuracy),t:Number(p.time)};
    if(!Number.isFinite(fix.lat)||!Number.isFinite(fix.lon)||Math.abs(fix.lat)>90||Math.abs(fix.lon)>180||(fix.lat===0&&fix.lon===0)||!Number.isFinite(fix.t)||fix.t<=0||!Number.isFinite(fix.accuracy)||fix.accuracy<0||fix.accuracy>65)continue;
    if(fix.t<trip.started||fix.t>Date.now()+5000)continue;
-   // Manual pauses always block recovery. Auto pauses can be repaired only when a later live GPS fix confirms resumed movement.
+   // Manual pauses always block recovery. Auto pauses require walking evidence inside the rest interval; later movement alone cannot prove earlier movement.
    if((Array.isArray(trip.rests)?trip.rests:[]).some(r=>r&&(r.type==='manual'||autoPauseBlocks(r))&&Number.isFinite(Number(r.started))&&Number.isFinite(Number(r.ended))&&fix.t>=Number(r.started)&&fix.t<=Number(r.ended))||(trip.pauseReason==='manual'&&trip.restStarted&&fix.t>=trip.restStarted))continue;
    const key=fix.t+':'+fix.lat+':'+fix.lon;
    if(existing.has(key))continue;
