@@ -212,6 +212,12 @@ jobs:
               assert a.get(ns+'targetActivity') == '.MainActivity'
               assert Path('app/src/main/res/drawable', a.get(ns+'icon').split('/')[-1]+'.png').is_file()
           assert not app.find('activity').findall("intent-filter/category[@"+ns+"name='android.intent.category.LAUNCHER']")
+          from PIL import Image
+          for a in aliases:
+              p = Path('app/src/main/res/drawable', a.get(ns+'icon').split('/')[-1]+'.png')
+              with Image.open(p) as im:
+                  assert im.size == (512,512)
+          assert len({Path('app/src/main/res/drawable', a.get(ns+'icon').split('/')[-1]+'.png').read_bytes() for a in aliases}) == 4
           print('Seasonal launcher manifest and resources verified')
           PY
           mkdir -p app/src/main/res/xml
