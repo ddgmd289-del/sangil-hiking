@@ -1,7 +1,7 @@
 name: Build MYHIKING Android APK
 on:
   push:
-    branches: [build/android-apk-20261110, fix/gps-track-stability-20261113, feature/google-play-aab-20261113, fix/gps-route-gaps-20261114, fix/gps-distance-integrity-20261115, fix/gps-gap-reacquisition-20261116, feature/record-summary-accuracy-20261116, fix/saved-route-gpx-segments-20261116, fix/clear-previous-route-on-new-activity-20261116, fix/walking-time-autopause-accuracy-20261116, fix/gps-track-recovery-consistency-20261116, fix/notification-open-app-20261116, feature/tranggle-style-activity-map-20261116, fix/delete-record-clears-map-20261117, fix/gps-live-route-stability-20261117, fix/pace-time-consistency-20261117, fix/gps-zero-distance-20261117, fix/gps-reception-diagnostics-20261117, fix/gps-integrated-stability-20261117, feature/seasonal-launcher-20261130]
+    branches: [build/android-apk-20261110, fix/gps-track-stability-20261113, feature/google-play-aab-20261113, fix/gps-route-gaps-20261114, fix/gps-distance-integrity-20261115, fix/gps-gap-reacquisition-20261116, feature/record-summary-accuracy-20261116, fix/saved-route-gpx-segments-20261116, fix/clear-previous-route-on-new-activity-20261116, fix/walking-time-autopause-accuracy-20261116, fix/gps-track-recovery-consistency-20261116, fix/notification-open-app-20261116, feature/tranggle-style-activity-map-20261116, fix/delete-record-clears-map-20261117, fix/gps-live-route-stability-20261117, fix/pace-time-consistency-20261117, fix/gps-zero-distance-20261117, fix/gps-reception-diagnostics-20261117, fix/gps-integrated-stability-20261117, feature/seasonal-launcher-20261130, release/google-play-closed-test-20261130]
   pull_request:
     branches: [main, fix/gps-reception-diagnostics-20261117, fix/gps-integrated-stability-20261117]
   workflow_dispatch:
@@ -15,7 +15,7 @@ jobs:
       - name: Verify source revision and app identity
         run: |
           echo "Build source: $GITHUB_SHA ($GITHUB_REF_NAME)"
-          echo 'NOTE: This workflow builds kr.sangil.myhiking.preview; do not label it as an update for a differently identified installed app.'
+          echo 'NOTE: This workflow builds kr.sangil.myhiking; do not label it as an update for a differently identified installed app.'
       - name: Verify GPS regression checks
         run: |
           set -euo pipefail
@@ -34,7 +34,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.10.2'
-      # Preview package stays unchanged. A permanent release signing key is required for in-place updates.
+      # Closed-test package matches Play Console. A permanent release signing key is required for in-place updates.
       # Never store keystores or passwords in the repository.
       - name: Generate Android project
         run: |
@@ -164,7 +164,7 @@ jobs:
           android {
               namespace = "kr.sangil.myhiking"
               compileSdk = 35
-              defaultConfig { applicationId = "kr.sangil.myhiking.preview"; minSdk = 26; targetSdk = 35; versionCode = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1); versionName = "1.2.${System.getenv("GITHUB_RUN_NUMBER") ?: "0"}-preview" }
+              defaultConfig { applicationId = "kr.sangil.myhiking"; minSdk = 26; targetSdk = 35; versionCode = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1); versionName = "1.2.${System.getenv("GITHUB_RUN_NUMBER") ?: "0"}-closed-test" }
               signingConfigs {
                   create("stableRelease") {
                       storeFile = file("release-upload.jks")
@@ -205,7 +205,7 @@ jobs:
                       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
                   </activity-alias>
                   <service android:name=".TrackingService" android:exported="false" android:foregroundServiceType="location"/>
-                  <provider android:name="androidx.core.content.FileProvider" android:authorities="kr.sangil.myhiking.preview.share" android:exported="false" android:grantUriPermissions="true">
+                  <provider android:name="androidx.core.content.FileProvider" android:authorities="kr.sangil.myhiking.share" android:exported="false" android:grantUriPermissions="true">
                       <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/share_paths"/>
                   </provider>
               </application>
@@ -456,7 +456,7 @@ jobs:
                           val dir = java.io.File(cacheDir, "shared").apply { mkdirs() }
                           val file = java.io.File(dir, "sangil_hike.png")
                           file.writeBytes(bytes)
-                          val uri = FileProvider.getUriForFile(this@MainActivity, "kr.sangil.myhiking.preview.share", file)
+                          val uri = FileProvider.getUriForFile(this@MainActivity, "kr.sangil.myhiking.share", file)
                           val intent = Intent(Intent.ACTION_SEND).apply {
                               type = "image/png"
                               putExtra(Intent.EXTRA_STREAM, uri)
@@ -710,10 +710,10 @@ jobs:
               package=re.search(r"package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'",info)
               if not package: raise SystemExit(f'{apk}: cannot read package metadata')
               app_id,code,name=package.groups()
-              if app_id!='kr.sangil.myhiking.preview':
+              if app_id!='kr.sangil.myhiking':
                   raise SystemExit(f'{apk}: unexpected package {app_id}')
               if int(code)<1: raise SystemExit(f'{apk}: invalid versionCode')
-              print(f'{apk}: package={app_id}, versionCode={code}, versionName={name}; preview only, NOT proven compatible with existing app')
+              print(f'{apk}: package={app_id}, versionCode={code}, versionName={name}; closed-test candidate, NOT proven compatible with existing app')
           PY
       - name: Verify every APK signature and report signer fingerprints
         run: |
@@ -735,7 +735,7 @@ jobs:
           set -euo pipefail
           mkdir -p apk-verification
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
-          printf 'source_commit=%s\nsource_ref=%s\nworkflow_run=%s\npackage_id=kr.sangil.myhiking.preview\n' "$GITHUB_SHA" "$GITHUB_REF_NAME" "$GITHUB_RUN_ID" > apk-verification/verification.txt
+          printf 'source_commit=%s\nsource_ref=%s\nworkflow_run=%s\npackage_id=kr.sangil.myhiking\n' "$GITHUB_SHA" "$GITHUB_REF_NAME" "$GITHUB_RUN_ID" > apk-verification/verification.txt
           for flavor in debug release; do
             APK="app/build/outputs/apk/$flavor/app-$flavor.apk"
             [ -f "$APK" ] || continue
@@ -788,11 +788,11 @@ jobs:
           test -s "$APK"
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
           "$APKSIGNER" verify --verbose "$APK"
-          echo "Signed preview APK signature verified. Compatibility with installed apps NOT verified."
+          echo "Signed closed-test APK signature verified. Compatibility with installed apps NOT verified."
       - uses: actions/upload-artifact@v4
         if: steps.signing.outputs.enabled == 'true'
         with:
-          name: SANGIL-MYHIKING-SIGNED-PREVIEW-APK-NOT-VERIFIED-AS-UPDATE
+          name: SANGIL-MYHIKING-SIGNED-CLOSED-TEST-APK-NOT-VERIFIED-AS-UPDATE
           path: app/build/outputs/apk/release/app-release.apk
       - name: Build signed Android App Bundle (Play preparation)
         if: steps.signing.outputs.enabled == 'true'
@@ -815,10 +815,10 @@ jobs:
                   assert z.read('base/assets/'+filename)==Path('app/src/main/assets',filename).read_bytes(), filename
               assert ('source_commit='+os.environ['GITHUB_SHA']).encode() in z.read('base/assets/build-info.txt')
               assert 'base/manifest/AndroidManifest.xml' in z.namelist()
-          print('AAB assets and source revision verified; PREVIEW ONLY, NOT FOR PLAY SUBMISSION')
+          print('AAB assets and source revision verified; CLOSED-TEST CANDIDATE, VERIFY UPLOAD CERTIFICATE BEFORE SUBMISSION')
           PY
       - uses: actions/upload-artifact@v4
         if: steps.signing.outputs.enabled == 'true'
         with:
-          name: SANGIL-GOOGLE-PLAY-AAB-PREVIEW-NOT-FOR-SUBMISSION
+          name: SANGIL-GOOGLE-PLAY-AAB-CLOSED-TEST-CANDIDATE
           path: app/build/outputs/bundle/release/app-release.aab
