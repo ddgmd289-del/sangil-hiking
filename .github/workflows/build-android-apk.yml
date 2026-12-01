@@ -1,9 +1,9 @@
 name: Build MYHIKING Android APK
 on:
   push:
-    branches: [build/android-apk-20261110, fix/gps-track-stability-20261113, feature/google-play-aab-20261113, fix/gps-route-gaps-20261114, fix/gps-distance-integrity-20261115, fix/gps-gap-reacquisition-20261116, feature/record-summary-accuracy-20261116, fix/saved-route-gpx-segments-20261116, fix/clear-previous-route-on-new-activity-20261116, fix/walking-time-autopause-accuracy-20261116, fix/gps-track-recovery-consistency-20261116, fix/notification-open-app-20261116, feature/tranggle-style-activity-map-20261116, fix/delete-record-clears-map-20261117, fix/gps-live-route-stability-20261117, fix/pace-time-consistency-20261117, fix/gps-zero-distance-20261117, fix/gps-reception-diagnostics-20261117, fix/gps-integrated-stability-20261117]
+    branches: [build/android-apk-20261110, fix/gps-track-stability-20261113, feature/google-play-aab-20261113, fix/gps-route-gaps-20261114, fix/gps-distance-integrity-20261115, fix/gps-gap-reacquisition-20261116, feature/record-summary-accuracy-20261116, fix/saved-route-gpx-segments-20261116, fix/clear-previous-route-on-new-activity-20261116, fix/walking-time-autopause-accuracy-20261116, fix/gps-track-recovery-consistency-20261116, fix/notification-open-app-20261116, feature/tranggle-style-activity-map-20261116, fix/delete-record-clears-map-20261117, fix/gps-live-route-stability-20261117, fix/pace-time-consistency-20261117, fix/gps-zero-distance-20261117, fix/gps-reception-diagnostics-20261117, fix/gps-integrated-stability-20261117, feature/seasonal-launcher-20261130]
   pull_request:
-    branches: [main, fix/gps-reception-diagnostics-20261117]
+    branches: [main, fix/gps-reception-diagnostics-20261117, fix/gps-integrated-stability-20261117]
   workflow_dispatch:
 jobs:
   apk:
@@ -88,7 +88,32 @@ jobs:
           python3 -m pip install --quiet cairosvg
           python3 - <<'PY'
           import cairosvg
+          from PIL import Image, ImageDraw
           cairosvg.svg2png(url='android-launcher-icon.svg',write_to='app/src/main/res/drawable/sangil_launcher.png',output_width=512,output_height=512)
+          for season, color, symbol in [('spring','#ed579c','flower'),('summer','#39a95b','leaf'),('autumn','#e77828','leaf'),('winter','#4d9de0','snow')]:
+              from pathlib import Path
+              svg = Path('android-launcher-icon.svg').read_text()
+              palettes = {
+                  'spring': {'#38a84b':'#79b84e','#075c37':'#397a45','#d3f28a':'#f7a8d1'},
+                  'summer': {'#38a84b':'#28a966','#075c37':'#08634b','#83d4fb':'#54c9ef'},
+                  'autumn': {'#38a84b':'#e49a36','#075c37':'#9a4424','#116c40':'#a95428','#4fae4a':'#d77c30','#d3f28a':'#ffc45a'},
+                  'winter': {'#38a84b':'#a4c8e7','#075c37':'#406f9e','#116c40':'#426d9d','#4fae4a':'#d5eafa','#d3f28a':'#f1f8ff'},
+              }
+              for before, after in palettes[season].items():
+                  svg = svg.replace(before, after)
+              import io
+              im = Image.open(io.BytesIO(cairosvg.svg2png(bytestring=svg.encode(),output_width=512,output_height=512))).convert('RGBA')
+              d = ImageDraw.Draw(im)
+              d.ellipse((350,350,490,490), fill=color, outline='white', width=7)
+              if symbol == 'flower':
+                  for x,y in [(420,389),(449,410),(438,445),(402,445),(391,410)]: d.ellipse((x-15,y-15,x+15,y+15),fill='white')
+                  d.ellipse((410,410,430,430),fill='#ffd54f')
+              elif symbol == 'snow':
+                  for x,y in [(0,44),(38,22),(38,-22)]: d.line((420-x,420-y,420+x,420+y),fill='white',width=8)
+              else:
+                  d.ellipse((385,382,455,450),fill='white')
+                  d.line((391,448,449,389),fill=color,width=6)
+              im.save('app/src/main/res/drawable/sangil_'+season+'.png')
           PY
           mkdir -p app/src/main/assets/vendor
           curl --fail --location --retry 3 --retry-all-errors --silent --show-error https://unpkg.com/leaflet@1.9.4/dist/leaflet.js -o app/src/main/assets/vendor/leaflet.js
@@ -165,9 +190,20 @@ jobs:
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
               <application android:label="산길 트레킹" android:icon="@drawable/sangil_launcher" android:roundIcon="@drawable/sangil_launcher" android:usesCleartextTraffic="false" android:theme="@android:style/Theme.Material.Light.NoActionBar">
                   <activity android:name=".MainActivity" android:exported="true">
-                      <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
                       <intent-filter><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.BROWSABLE"/><data android:scheme="sangil" android:host="home"/></intent-filter>
                   </activity>
+                  <activity-alias android:name=".LauncherSpring" android:targetActivity=".MainActivity" android:enabled="false" android:exported="true" android:icon="@drawable/sangil_spring" android:label="산길 트레킹">
+                      <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+                  </activity-alias>
+                  <activity-alias android:name=".LauncherSummer" android:targetActivity=".MainActivity" android:enabled="false" android:exported="true" android:icon="@drawable/sangil_summer" android:label="산길 트레킹">
+                      <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+                  </activity-alias>
+                  <activity-alias android:name=".LauncherAutumn" android:targetActivity=".MainActivity" android:enabled="false" android:exported="true" android:icon="@drawable/sangil_autumn" android:label="산길 트레킹">
+                      <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+                  </activity-alias>
+                  <activity-alias android:name=".LauncherWinter" android:targetActivity=".MainActivity" android:enabled="true" android:exported="true" android:icon="@drawable/sangil_winter" android:label="산길 트레킹">
+                      <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+                  </activity-alias>
                   <service android:name=".TrackingService" android:exported="false" android:foregroundServiceType="location"/>
                   <provider android:name="androidx.core.content.FileProvider" android:authorities="kr.sangil.myhiking.preview.share" android:exported="false" android:grantUriPermissions="true">
                       <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/share_paths"/>
@@ -175,6 +211,26 @@ jobs:
               </application>
           </manifest>
           EOF
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          ns = '{http://schemas.android.com/apk/res/android}'
+          app = ET.parse('app/src/main/AndroidManifest.xml').getroot().find('application')
+          aliases = app.findall('activity-alias')
+          assert len(aliases) == 4
+          assert sum(a.get(ns+'enabled') == 'true' for a in aliases) == 1
+          for a in aliases:
+              assert a.get(ns+'targetActivity') == '.MainActivity'
+              assert Path('app/src/main/res/drawable', a.get(ns+'icon').split('/')[-1]+'.png').is_file()
+          assert not app.find('activity').findall("intent-filter/category[@"+ns+"name='android.intent.category.LAUNCHER']")
+          from PIL import Image
+          for a in aliases:
+              p = Path('app/src/main/res/drawable', a.get(ns+'icon').split('/')[-1]+'.png')
+              with Image.open(p) as im:
+                  assert im.size == (512,512)
+          assert len({Path('app/src/main/res/drawable', a.get(ns+'icon').split('/')[-1]+'.png').read_bytes() for a in aliases}) == 4
+          print('Seasonal launcher manifest and resources verified')
+          PY
           mkdir -p app/src/main/res/xml
           cat > app/src/main/res/xml/share_paths.xml <<'EOF'
           <paths xmlns:android="http://schemas.android.com/apk/res/android"><cache-path name="shared" path="shared/"/></paths>
@@ -231,7 +287,25 @@ jobs:
                   if (Build.VERSION.SDK_INT >= 29 && checkSelfPermission(Manifest.permission.ACTIVITY_RECOGNITION) != PackageManager.PERMISSION_GRANTED) return
                   stepListening = stepManager.registerListener(stepListener, stepSensor, android.hardware.SensorManager.SENSOR_DELAY_NORMAL)
               }
-              override fun onResume() { super.onResume(); startSteps() }
+              private fun updateSeasonalLauncher() {
+                  val month = java.util.Calendar.getInstance().get(java.util.Calendar.MONTH) + 1
+                  val season = when (month) { in 3..5 -> "Spring"; in 6..8 -> "Summer"; in 9..11 -> "Autumn"; else -> "Winter" }
+                  val pm = packageManager
+                  val names = listOf("Spring", "Summer", "Autumn", "Winter")
+                  try {
+                      val ordered = listOf(season) + names.filter { it != season }
+                      for (name in ordered) {
+                          val component = android.content.ComponentName(packageName, "kr.sangil.myhiking.Launcher" + name)
+                          val desired = if (name == season) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                          val current = pm.getComponentEnabledSetting(component)
+                          val effective = if (current == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT) {
+                              if (name == "Winter") PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                          } else current
+                          if (effective != desired) pm.setComponentEnabledSetting(component, desired, PackageManager.DONT_KILL_APP)
+                      }
+                  } catch (e: Exception) { android.util.Log.w("SANGIL_ICON", "Seasonal icon update failed", e) }
+              }
+              override fun onResume() { super.onResume(); startSteps(); updateSeasonalLauncher() }
               // Keep the listener while the activity exists, including screen-off pauses. Android may suspend delivery in background.
               override fun onPause() { super.onPause() }
 
