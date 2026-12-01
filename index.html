@@ -516,7 +516,7 @@ function finalizeRouteDistance(record){
  const prior=Number(record.distance);
  if(!Number.isFinite(prior)||prior<0)return;
  // Keep a diagnostic of live versus reconstructed distance without altering historic records.
- record.distanceCorrectionMeters=Math.round((valid-prior)*1000);
+ record.distanceCorrectionMeters=segments.length===1?Math.round((valid-prior)*1000):0;
  // Do not invent distance from missing geometry or rewrite historic records.
  // For a complete continuous track, use its visible, conservatively filtered length.
  // With discontinuities, preserve existing distance until the gaps can be verified.
