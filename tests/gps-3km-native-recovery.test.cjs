@@ -93,4 +93,12 @@ vm.runInNewContext(source+'\nrecoverNativeGps();',noisySandbox,{timeout:5000});
 assert.equal(noisyTrip.points.length,count,'malformed backup lines cannot add phantom GPS fixes');
 assert.equal(noisyTrip.distance,expected,'malformed backup lines cannot inflate recovered distance');
 
+// Valid JSON primitives must not abort replay of later valid fixes.
+const corruptTrip={started:start,state:'active',activity:'걷기',points:partial.map(p=>({...p})),distance:partialDistance,rests:[],restStarted:0};
+const corruptBackup=['null','false','[]','42','"invalid"',backup].join('\n');
+const corruptSandbox={trip:corruptTrip,window:{SangilNative:{getTrackBackup:()=>corruptBackup}},km,persist(){},updateStats(){},draw(){},console,Date,Number,Math,Set,JSON,Array};
+vm.runInNewContext(source+'\nrecoverNativeGps();',corruptSandbox,{timeout:5000});
+assert.equal(corruptTrip.points.length,count,'JSON null must not abort subsequent valid GPS recovery');
+assert.ok(Math.abs(corruptTrip.distance-expected)<0.03,'corrupt records must not prevent 3.1 km recovery');
+
 console.log('Native GPS 3.1 km synthetic recovery: PASS');
