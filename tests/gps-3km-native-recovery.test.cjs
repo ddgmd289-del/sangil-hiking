@@ -101,4 +101,12 @@ vm.runInNewContext(source+'\nrecoverNativeGps();',corruptSandbox,{timeout:5000})
 assert.equal(corruptTrip.points.length,count,'JSON null must not abort subsequent valid GPS recovery');
 assert.ok(Math.abs(corruptTrip.distance-expected)<0.03,'corrupt records must not prevent 3.1 km recovery');
 
+// JSON arrays can coerce to numbers, but are not valid native GPS scalar fields.
+const malformedScalars=fixes.slice(134).map((p,i)=>JSON.stringify({lat:[p.lat],lng:p.lon,accuracy:5,time:p.t}));
+const scalarTrip={started:start,state:'active',activity:'걷기',points:partial.map(p=>({...p})),distance:partialDistance,rests:[],restStarted:0};
+const scalarSandbox={trip:scalarTrip,window:{SangilNative:{getTrackBackup:()=>malformedScalars.join('\n')}},km,persist(){},updateStats(){},draw(){},console,Date,Number,Math,Set,JSON,Array};
+vm.runInNewContext(source+'\nrecoverNativeGps();',scalarSandbox,{timeout:5000});
+assert.equal(scalarTrip.points.length,partial.length,'array-valued coordinates must not become GPS fixes');
+assert.equal(scalarTrip.distance,partialDistance,'malformed scalar records must not inflate distance');
+
 console.log('Native GPS 3.1 km synthetic recovery: PASS');
