@@ -109,4 +109,12 @@ vm.runInNewContext(source+'\nrecoverNativeGps();',scalarSandbox,{timeout:5000});
 assert.equal(scalarTrip.points.length,partial.length,'array-valued coordinates must not become GPS fixes');
 assert.equal(scalarTrip.distance,partialDistance,'malformed scalar records must not inflate distance');
 
+
+const altitudeTrip={started:start,state:'active',activity:'걷기',points:[],distance:0,rests:[],restStarted:0};
+const altitudes=[[123],[],{},' ',true,123,'124',0];
+const altitudeBackup=fixes.slice(0,altitudes.length).map((p,i)=>JSON.stringify({lat:p.lat,lng:p.lon,accuracy:5,time:p.t,alt:altitudes[i]})).join('\n');
+vm.runInNewContext(source+'\nrecoverNativeGps();',{trip:altitudeTrip,window:{SangilNative:{getTrackBackup:()=>altitudeBackup}},km,persist(){},updateStats(){},draw(){},console,Date,Number,Math,Set,JSON,Array},{timeout:5000});
+assert.equal(altitudeTrip.points.length,altitudes.length,'invalid altitude must not discard valid horizontal GPS fixes');
+assert.deepEqual(Array.from(altitudeTrip.points,p=>p.alt),[null,null,null,null,null,123,124,0],'invalid altitude must not become a false elevation');
+
 console.log('Native GPS 3.1 km synthetic recovery: PASS');
