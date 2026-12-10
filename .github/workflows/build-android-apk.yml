@@ -650,6 +650,8 @@ jobs:
               if app_id!='kr.sangil.myhiking.preview':
                   raise SystemExit(f'{apk}: unexpected package {app_id}')
               if int(code)<1: raise SystemExit(f'{apk}: invalid versionCode')
+              if int(code)!=int(os.environ["GITHUB_RUN_NUMBER"]):
+                  raise SystemExit(f"{apk}: versionCode does not match build run")
               print(f'{apk}: package={app_id}, versionCode={code}, versionName={name}; preview only, NOT proven compatible with existing app')
           PY
       - name: Verify every APK signature and report signer fingerprints
