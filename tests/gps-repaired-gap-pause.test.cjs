@@ -50,3 +50,18 @@ assert.equal(result.trip.points.length,3,'native middle fix still restores route
 assert.equal(result.trip.points[2].breakBefore,true,'manual resume boundary cannot be bridged by native replay');
 assert.equal(result.trip.points[2].manualResumeBoundary,true,'explicit boundary marker survives recovery');
 console.log('GPS repaired-gap and pause-boundary regression: PASS');
+
+// Recovery and statistics must agree on the conservative speed denominator.
+const paceStart=html.indexOf('function paceSeconds(');
+const paceEnd=html.indexOf('function elapsed(){',paceStart);
+assert.ok(paceStart>=0&&paceEnd>paceStart);
+const stats={Date,Number,Math,Array};
+vm.runInNewContext(html.slice(paceStart,paceEnd),stats);
+const repaired=run([a,{...c,breakBefore:true}],[a,b,c].map(encode).join('\n'),[autoPause]).trip;
+repaired.ended=base+40000;
+assert.equal(stats.speedDenominatorSeconds(repaired),40,'recovered walking distance must not use a shortened auto-pause speed denominator');
+assert.ok(repaired.distance*3600/stats.speedDenominatorSeconds(repaired)<2,'recovered slow walking must not inflate average speed');
+const manual=run([a,{...c,breakBefore:true}],[a,b,c].map(encode).join('\n'),[pause]).trip;
+manual.ended=base+40000;
+assert.equal(stats.speedDenominatorSeconds(manual),30,'manual rest remains excluded from speed denominator');
+console.log('Integrated GPS recovery and speed regression: PASS');
