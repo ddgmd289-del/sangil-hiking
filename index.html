@@ -437,6 +437,13 @@ function recoverNativeGps(){
   }
   // Re-evaluate stale gap markers even when native backup contains no new fixes.
   // A prior interrupted merge may have left a false break on already saved points.
+    const repairedRests=(Array.isArray(trip.rests)?trip.rests:[]).filter(r=>r&&r.type==='auto'&&!autoPauseBlocks(r));
+  if(repairedRests.length){
+   const removedMs=repairedRests.reduce((sum,r)=>sum+Number(r.ended)-Number(r.started),0);
+   trip.rests=trip.rests.filter(r=>!repairedRests.includes(r));
+   if(Number.isFinite(trip.restMs))trip.restMs=Math.max(0,trip.restMs-removedMs);
+   persist();updateStats();
+  }
   if(!recovered.length&&!(trip.points||[]).some(p=>p.breakBefore))return;
   const all=[...(trip.points||[]).map(p=>({...p})),...recovered].sort((a,b)=>a.t-b.t);
   const filtered=[];let total=0;
