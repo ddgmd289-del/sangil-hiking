@@ -119,4 +119,18 @@ vm.runInNewContext(source+'\nrecoverNativeGps();',{trip:altitudeTrip,window:{San
 assert.equal(altitudeTrip.points.length,altitudes.length,'invalid altitude must not discard valid horizontal GPS fixes');
 assert.deepEqual(Array.from(altitudeTrip.points,p=>p.alt),[null,null,null,null,null,123,124,0],'invalid altitude must not become a false elevation');
 
+
+// Native callbacks may be delivered out of order or duplicated after reconnect.
+// Verify the entire 3.1 km route, including timestamps, survives this replay.
+const unorderedTrip={started:start,state:'active',activity:'걷기',points:partial.map(p=>({...p})),distance:partialDistance,rests:[],restStarted:0};
+const lines=backup.split('\n');
+const unorderedBackup=[...lines.slice().reverse(),...lines.slice(100,180)].join('\n');
+const unorderedSandbox={trip:unorderedTrip,window:{SangilNative:{getTrackBackup:()=>unorderedBackup}},km,persist(){},updateStats(){},draw(){},console,Date,Number,Math,Set,JSON,Array};
+vm.runInNewContext(source+'\nrecoverNativeGps();',unorderedSandbox,{timeout:5000});
+assert.deepEqual(Array.from(unorderedTrip.points,p=>p.t),fixes.map(p=>p.t),'out-of-order duplicate backup must restore every timestamp exactly once');
+assert.ok(Math.abs(unorderedTrip.distance-expected)<0.03,'out-of-order replay restores 3.1 km without inflation');
+const unorderedDistance=unorderedTrip.distance;
+vm.runInNewContext(source+'\nrecoverNativeGps();',unorderedSandbox,{timeout:5000});
+assert.equal(unorderedTrip.distance,unorderedDistance,'duplicate reconnect replay is idempotent');
+
 console.log('Native GPS 3.1 km synthetic recovery: PASS');
