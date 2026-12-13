@@ -142,4 +142,14 @@ vm.runInNewContext(source+'\nrecoverNativeGps();',{trip:boundaryTrip,window:{San
 assert.deepEqual(Array.from(boundaryTrip.points,p=>p.t),fixes.map(p=>p.t),'previous workout and future fixes must not contaminate current route');
 assert.ok(Math.abs(boundaryTrip.distance-expected)<0.03,'workout boundary filtering preserves 3.1 km distance');
 
+// Explicit manual pause must remain intact even when native GPS records walking.
+const manualStart=start+1400000,manualEnd=start+1700000;
+const manualTrip={started:start,state:'active',activity:'걷기',points:partial.map(p=>({...p})),distance:partialDistance,rests:[{type:'manual',started:manualStart,ended:manualEnd}],restStarted:0,restMs:manualEnd-manualStart};
+vm.runInNewContext(source+'\nrecoverNativeGps();',{trip:manualTrip,window:{SangilNative:{getTrackBackup:()=>backup}},km,persist(){},updateStats(){},draw(){},console,Date,Number,Math,Set,JSON,Array},{timeout:5000});
+assert.equal(manualTrip.rests.length,1,'manual pause must not be repaired as false auto pause');
+assert.equal(manualTrip.restMs,manualEnd-manualStart,'manual rest duration must be preserved');
+assert.ok(manualTrip.points.every(p=>p.t<manualStart||p.t>manualEnd),'manual pause must exclude backup fixes');
+assert.ok(manualTrip.points.find(p=>p.t>manualEnd)?.breakBefore,'manual pause must retain route break');
+assert.ok(manualTrip.distance<expected-0.25,'manual pause must not count walking distance during pause');
+
 console.log('Native GPS 3.1 km synthetic recovery: PASS');
