@@ -133,4 +133,13 @@ const unorderedDistance=unorderedTrip.distance;
 vm.runInNewContext(source+'\nrecoverNativeGps();',unorderedSandbox,{timeout:5000});
 assert.equal(unorderedTrip.distance,unorderedDistance,'duplicate reconnect replay is idempotent');
 
+
+// Regression: a backup containing fixes from a previous workout and future
+// timestamps must not contaminate the current 3.1 km workout.
+const boundaryTrip={started:start,state:'active',activity:'걷기',points:partial.map(p=>({...p})),distance:partialDistance,rests:[],restStarted:0};
+const boundaryBackup=[JSON.stringify({lat:34.99,lng:128,accuracy:5,time:start-10000}),backup,JSON.stringify({lat:35.03,lng:128,accuracy:5,time:Date.now()+60000})].join('\n');
+vm.runInNewContext(source+'\nrecoverNativeGps();',{trip:boundaryTrip,window:{SangilNative:{getTrackBackup:()=>boundaryBackup}},km,persist(){},updateStats(){},draw(){},console,Date,Number,Math,Set,JSON,Array},{timeout:5000});
+assert.deepEqual(Array.from(boundaryTrip.points,p=>p.t),fixes.map(p=>p.t),'previous workout and future fixes must not contaminate current route');
+assert.ok(Math.abs(boundaryTrip.distance-expected)<0.03,'workout boundary filtering preserves 3.1 km distance');
+
 console.log('Native GPS 3.1 km synthetic recovery: PASS');
