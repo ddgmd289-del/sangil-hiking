@@ -582,7 +582,7 @@ jobs:
         run: gradle --no-daemon :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:
-          name: SANGIL-MYHIKING-DEBUG-REINSTALL-REQUIRED
+          name: SANGIL-MYHIKING-DEBUG-TEST-ONLY-NOT-FOR-UPDATE
           path: app/build/outputs/apk/debug/app-debug.apk
       - name: Configure permanent signing key
         id: signing
@@ -625,7 +625,7 @@ jobs:
           rm -f /tmp/sangil-signing-check.csr
           echo "SANGIL_KEY_ALIAS=$ACTUAL_ALIAS" >> "$GITHUB_ENV"
           echo "enabled=true" >> "$GITHUB_OUTPUT"
-      - name: Build signed update APK
+      - name: Build signed preview APK
         if: steps.signing.outputs.enabled == 'true'
         env:
           SANGIL_KEYSTORE_PASSWORD: ${{ secrets.SANGIL_KEYSTORE_PASSWORD }}
