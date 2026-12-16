@@ -16,6 +16,9 @@ jobs:
         run: |
           echo "Build source: $GITHUB_SHA ($GITHUB_REF_NAME)"
           echo 'NOTE: This workflow builds kr.sangil.myhiking.preview; do not label it as an update for a differently identified installed app.'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: Verify GPS regression checks
         run: |
           set -euo pipefail
@@ -25,7 +28,9 @@ jobs:
             exit 1
           fi
           for file in "${gps_tests[@]}"; do
+            echo "::group::$file"
             node "$file"
+            echo "::endgroup::"
           done
       - uses: actions/setup-java@v4
         with:
