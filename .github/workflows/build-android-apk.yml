@@ -27,11 +27,27 @@ jobs:
             echo "::error::No GPS regression tests found"
             exit 1
           fi
+          mkdir -p gps-regression-results
+          failed=0
           for file in "${gps_tests[@]}"; do
             echo "::group::$file"
-            node "$file"
+            if node "$file" 2>&1 | tee "gps-regression-results/$(basename "$file").log"; then
+              echo "PASS $file" >> gps-regression-results/summary.txt
+            else
+              echo "FAIL $file" >> gps-regression-results/summary.txt
+              failed=1
+            fi
             echo "::endgroup::"
           done
+          cat gps-regression-results/summary.txt >> "$GITHUB_STEP_SUMMARY"
+          exit "$failed"
+      - name: Preserve APK preflight GPS diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: APK-GPS-PREFLIGHT-DIAGNOSTICS
+          path: gps-regression-results/
+          if-no-files-found: warn
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
