@@ -5,6 +5,20 @@ on:
   pull_request:
     branches: [main, fix/gps-reception-diagnostics-20261117]
   workflow_dispatch:
+    inputs:
+      build_target:
+        description: 'Preview APK/AAB or registered Google Play app AAB candidate'
+        type: choice
+        options: [preview, play-candidate]
+        default: preview
+      play_max_version_code:
+        description: 'Play Console highest previously uploaded version code (0 only if none)'
+        type: string
+        required: false
+      play_upload_certificate_sha256:
+        description: 'Play Console UPLOAD key certificate SHA-256 (public fingerprint, not app signing key)'
+        type: string
+        required: false
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -12,10 +26,16 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
-      - name: Verify source revision and app identity
+      - name: Select and verify build identity (preview by default)
+        env:
+          REQUESTED_TARGET: ${{ inputs.build_target }}
+          PLAY_MAX_VERSION: ${{ inputs.play_max_version_code }}
+          PLAY_UPLOAD_SHA256: ${{ inputs.play_upload_certificate_sha256 }}
         run: |
+          set -euo pipefail
           echo "Build source: $GITHUB_SHA ($GITHUB_REF_NAME)"
-          echo 'NOTE: This workflow builds kr.sangil.myhiking.preview; do not label it as an update for a differently identified installed app.'
+          python3 tests/release_identity_test.py
+          python3 scripts/release_identity.py
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -98,7 +118,7 @@ jobs:
           p = Path('app/src/main/assets/index.html')
           html = p.read_text(encoding='utf-8')
           revision = os.environ.get('GITHUB_SHA', 'unknown')[:8]
-          run = os.environ.get('GITHUB_RUN_NUMBER', 'local')
+          run = os.environ['SANGIL_VERSION_NAME']
           marker = '<div id="sangil-build-id" style="position:relative;text-align:center;padding:6px 10px;font-size:11px;opacity:.65" aria-label="앱 빌드 식별자">앱 빌드 '+run+' · '+revision+'</div>'
           if '</body>' not in html:
               raise SystemExit('Missing HTML body; cannot stamp build')
@@ -106,7 +126,7 @@ jobs:
           p.write_text(html, encoding='utf-8')
           print('Embedded build marker:', run, revision)
           PY
-          printf 'source_commit=%s\nsource_ref=%s\nbuild_run=%s\n' "$GITHUB_SHA" "$GITHUB_REF_NAME" "$GITHUB_RUN_ID" > app/src/main/assets/build-info.txt
+          printf 'source_commit=%s\nsource_ref=%s\nbuild_run=%s\npackage_id=%s\nversion_code=%s\nversion_name=%s\n' "$GITHUB_SHA" "$GITHUB_REF_NAME" "$GITHUB_RUN_ID" "$SANGIL_APPLICATION_ID" "$SANGIL_VERSION_CODE" "$SANGIL_VERSION_NAME" > app/src/main/assets/build-info.txt
           cp -r icons app/src/main/assets/
           python3 -m pip install --quiet Pillow
           # Bundle attributed seasonal photos at build time, never fetch on app startup.
@@ -191,7 +211,7 @@ jobs:
           android {
               namespace = "kr.sangil.myhiking"
               compileSdk = 36
-              defaultConfig { applicationId = "kr.sangil.myhiking.preview"; minSdk = 26; targetSdk = 36; versionCode = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1); versionName = "1.2.${System.getenv("GITHUB_RUN_NUMBER") ?: "0"}-preview" }
+              defaultConfig { applicationId = requireNotNull(System.getenv("SANGIL_APPLICATION_ID")); minSdk = 26; targetSdk = 36; versionCode = requireNotNull(System.getenv("SANGIL_VERSION_CODE")).toInt(); versionName = requireNotNull(System.getenv("SANGIL_VERSION_NAME")) }
               signingConfigs {
                   create("stableRelease") {
                       storeFile = file("release-upload.jks")
@@ -221,7 +241,7 @@ jobs:
                       <intent-filter><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.BROWSABLE"/><data android:scheme="sangil" android:host="home"/></intent-filter>
                   </activity>
                   <service android:name=".TrackingService" android:exported="false" android:foregroundServiceType="location"/>
-                  <provider android:name="androidx.core.content.FileProvider" android:authorities="kr.sangil.myhiking.preview.share" android:exported="false" android:grantUriPermissions="true">
+                  <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.share" android:exported="false" android:grantUriPermissions="true">
                       <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/share_paths"/>
                   </provider>
               </application>
@@ -518,7 +538,7 @@ jobs:
                           val dir = java.io.File(cacheDir, "shared").apply { mkdirs() }
                           val file = java.io.File(dir, "sangil_hike.png")
                           file.writeBytes(bytes)
-                          val uri = FileProvider.getUriForFile(this@MainActivity, "kr.sangil.myhiking.preview.share", file)
+                          val uri = FileProvider.getUriForFile(this@MainActivity, "${packageName}.share", file)
                           val intent = Intent(Intent.ACTION_SEND).apply {
                               type = "image/png"
                               putExtra(Intent.EXTRA_STREAM, uri)
@@ -719,6 +739,7 @@ jobs:
       - name: Build debug APK (temporary signing, not upgrade-safe)
         run: gradle --no-daemon :app:assembleDebug
       - uses: actions/upload-artifact@v4
+        if: env.SANGIL_RELEASE_TARGET == 'preview'
         with:
           name: SANGIL-MYHIKING-DEBUG-TEST-ONLY-NOT-FOR-UPDATE
           path: app/build/outputs/apk/debug/app-debug.apk
@@ -731,7 +752,11 @@ jobs:
           SANGIL_KEY_PASSWORD: ${{ secrets.SANGIL_KEY_PASSWORD }}
         run: |
           if [ -z "$KEYSTORE_B64" ] || [ -z "$SANGIL_KEYSTORE_PASSWORD" ] || [ -z "$SANGIL_KEY_ALIAS" ] || [ -z "$SANGIL_KEY_PASSWORD" ]; then
-            echo "Permanent signing secrets not configured; signed upgrade APK skipped."
+            if [ "$SANGIL_RELEASE_TARGET" = play-candidate ]; then
+              echo "::error::Play candidate requires the configured upload keystore."
+              exit 1
+            fi
+            echo "Permanent signing secrets not configured; signed preview APK skipped."
             echo "enabled=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -761,9 +786,19 @@ jobs:
             exit 1
           fi
           rm -f /tmp/sangil-signing-check.csr
+          if [ "$SANGIL_RELEASE_TARGET" = play-candidate ]; then
+            CERT="$RUNNER_TEMP/sangil-upload-preflight.der"
+            keytool -exportcert -keystore app/release-upload.jks -storepass:env SANGIL_KEYSTORE_PASSWORD -alias "$ACTUAL_ALIAS" -file "$CERT" || exit 1
+            ACTUAL_SHA256=$(sha256sum "$CERT" | awk '{print $1}')
+            if [ "$ACTUAL_SHA256" != "$SANGIL_EXPECTED_UPLOAD_SHA256" ]; then
+              echo "::error::Configured keystore does not match the confirmed Play Console upload key certificate."
+              exit 1
+            fi
+            echo "Configured upload certificate matches confirmed Play Console fingerprint."
+          fi
           echo "SANGIL_KEY_ALIAS=$ACTUAL_ALIAS" >> "$GITHUB_ENV"
           echo "enabled=true" >> "$GITHUB_OUTPUT"
-      - name: Build signed preview APK
+      - name: Build signed APK for internal verification
         if: steps.signing.outputs.enabled == 'true'
         env:
           SANGIL_KEYSTORE_PASSWORD: ${{ secrets.SANGIL_KEYSTORE_PASSWORD }}
@@ -785,13 +820,13 @@ jobs:
               package=re.search(r"package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'",info)
               if not package: raise SystemExit(f'{apk}: cannot read package metadata')
               app_id,code,name=package.groups()
-              if app_id!='kr.sangil.myhiking.preview':
+              if app_id!=os.environ['SANGIL_APPLICATION_ID']:
                   raise SystemExit(f'{apk}: unexpected package {app_id}')
               if int(code)<1: raise SystemExit(f'{apk}: invalid versionCode')
               if "targetSdkVersion:'36'" not in info: raise SystemExit(f'{apk}: expected target API 36')
-              if int(code)!=int(os.environ["GITHUB_RUN_NUMBER"]):
-                  raise SystemExit(f"{apk}: versionCode does not match build run")
-              print(f'{apk}: package={app_id}, versionCode={code}, versionName={name}; preview only, NOT proven compatible with existing app')
+              if code!=os.environ["SANGIL_VERSION_CODE"] or name!=os.environ["SANGIL_VERSION_NAME"]:
+                  raise SystemExit(f"{apk}: version metadata does not match verified build identity")
+              print(f'{apk}: package={app_id}, versionCode={code}, versionName={name}; not proven compatible with existing installed app')
           PY
       - name: Verify every APK signature and report signer fingerprints
         run: |
@@ -813,7 +848,7 @@ jobs:
           set -euo pipefail
           mkdir -p apk-verification
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
-          printf 'source_commit=%s\nsource_ref=%s\nworkflow_run=%s\npackage_id=kr.sangil.myhiking.preview\n' "$GITHUB_SHA" "$GITHUB_REF_NAME" "$GITHUB_RUN_ID" > apk-verification/verification.txt
+          printf 'source_commit=%s\nsource_ref=%s\nworkflow_run=%s\npackage_id=%s\nversion_code=%s\n' "$GITHUB_SHA" "$GITHUB_REF_NAME" "$GITHUB_RUN_ID" "$SANGIL_APPLICATION_ID" "$SANGIL_VERSION_CODE" > apk-verification/verification.txt
           for flavor in debug release; do
             APK="app/build/outputs/apk/$flavor/app-$flavor.apk"
             [ -f "$APK" ] || continue
@@ -866,9 +901,9 @@ jobs:
           test -s "$APK"
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
           "$APKSIGNER" verify --verbose "$APK"
-          echo "Signed preview APK signature verified. Compatibility with installed apps NOT verified."
+          echo "Signed APK signature verified. Compatibility with installed apps NOT verified."
       - uses: actions/upload-artifact@v4
-        if: steps.signing.outputs.enabled == 'true'
+        if: steps.signing.outputs.enabled == 'true' && env.SANGIL_RELEASE_TARGET == 'preview'
         with:
           name: SANGIL-MYHIKING-SIGNED-PREVIEW-APK-NOT-VERIFIED-AS-UPDATE
           path: app/build/outputs/apk/release/app-release.apk
@@ -893,7 +928,7 @@ jobs:
                   assert z.read('base/assets/'+filename)==Path('app/src/main/assets',filename).read_bytes(), filename
               assert ('source_commit='+os.environ['GITHUB_SHA']).encode() in z.read('base/assets/build-info.txt')
               assert 'base/manifest/AndroidManifest.xml' in z.namelist()
-          print('AAB assets and source revision verified; PREVIEW ONLY, NOT FOR PLAY SUBMISSION')
+          print('AAB assets and source revision verified; candidate only, not uploaded to Play')
           PY
       - name: Validate AAB structure, package, version and actual signing certificates
         if: steps.signing.outputs.enabled == 'true'
@@ -913,13 +948,16 @@ jobs:
           import os, xml.etree.ElementTree as ET
           root=ET.parse('play-verification/manifest.xml').getroot()
           ns='{http://schemas.android.com/apk/res/android}'
-          assert root.attrib['package']=='kr.sangil.myhiking.preview', root.attrib['package']
-          assert int(root.attrib[ns+'versionCode'])==int(os.environ['GITHUB_RUN_NUMBER'])
+          assert root.attrib['package']==os.environ['SANGIL_APPLICATION_ID'], root.attrib['package']
+          assert root.attrib[ns+'versionCode']==os.environ['SANGIL_VERSION_CODE']
+          assert root.attrib[ns+'versionName']==os.environ['SANGIL_VERSION_NAME']
+          provider=next(p for p in root.findall('application/provider') if p.attrib.get(ns+'name')=='androidx.core.content.FileProvider')
+          assert provider.attrib[ns+'authorities']==os.environ['SANGIL_APPLICATION_ID']+'.share'
           assert root.find('uses-sdk').attrib[ns+'targetSdkVersion']=='36'
           permissions={node.attrib.get(ns+'name') for node in root.findall('uses-permission')}
           assert 'android.permission.FOREGROUND_SERVICE_LOCATION' in permissions
           assert 'android.permission.ACCESS_BACKGROUND_LOCATION' not in permissions
-          print('AAB manifest verified: preview package, versionCode, target API 36, location scope')
+          print('AAB manifest verified: configured package, version, provider authority, target API 36, location scope')
           PY
           # Export only the public certificate; never print or upload the keystore/password.
           CERT="$RUNNER_TEMP/sangil-upload-cert.der"
@@ -927,15 +965,25 @@ jobs:
           APKSIG_JAR=$(find "$ANDROID_HOME/build-tools" -path '*/lib/apksigner.jar' -type f | sort -V | tail -1)
           test -s "$APKSIG_JAR"
           java --class-path "$APKSIG_JAR" scripts/VerifyReleaseSigning.java "$APK" "$AAB" "$CERT" | tee play-verification/signing.txt
+          if [ "$SANGIL_RELEASE_TARGET" = play-candidate ]; then
+            grep -Fx "release_signer_sha256=$SANGIL_EXPECTED_UPLOAD_SHA256" play-verification/signing.txt
+            echo 'Verified against the supplied Play Console upload-key fingerprint. Candidate not uploaded; verify Console metadata and complete testing before submission.' >> play-verification/signing.txt
+          else
+            echo 'Preview validation only. Installed app signature and Play Console app signing identity require comparison.' >> play-verification/signing.txt
+          fi
           sha256sum "$APK" "$AAB" >> play-verification/signing.txt
-          echo 'Preview validation only. Installed app signature and Play Console app signing identity require comparison.' >> play-verification/signing.txt
       - uses: actions/upload-artifact@v4
         if: steps.signing.outputs.enabled == 'true'
         with:
           name: SANGIL-PLAY-AAB-VALIDATION-REPORT
           path: play-verification/
       - uses: actions/upload-artifact@v4
-        if: steps.signing.outputs.enabled == 'true'
+        if: steps.signing.outputs.enabled == 'true' && env.SANGIL_RELEASE_TARGET == 'preview'
         with:
           name: SANGIL-GOOGLE-PLAY-AAB-PREVIEW-NOT-FOR-SUBMISSION
+          path: app/build/outputs/bundle/release/app-release.aab
+      - uses: actions/upload-artifact@v4
+        if: steps.signing.outputs.enabled == 'true' && env.SANGIL_RELEASE_TARGET == 'play-candidate'
+        with:
+          name: SANGIL-REGISTERED-PLAY-APP-AAB-CANDIDATE
           path: app/build/outputs/bundle/release/app-release.aab

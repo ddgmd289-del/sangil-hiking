@@ -1,0 +1,49 @@
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from release_identity import choose, MAX_VERSION_CODE
+
+class ReleaseIdentityTest(unittest.TestCase):
+    def setUp(self):
+        self.env = {"GITHUB_RUN_NUMBER": "712", "GITHUB_EVENT_NAME": "push"}
+
+    def play(self, **overrides):
+        env = self.env | {"REQUESTED_TARGET": "play-candidate", "GITHUB_EVENT_NAME": "workflow_dispatch", "PLAY_MAX_VERSION": "800", "PLAY_UPLOAD_SHA256": ":".join(["AB"] * 32)}
+        return choose(env | overrides)
+
+    def test_default_preview(self):
+        result = choose(self.env)
+        self.assertEqual(result["SANGIL_APPLICATION_ID"], "kr.sangil.myhiking.preview")
+        self.assertEqual(result["SANGIL_VERSION_NAME"], "1.2.712-preview")
+
+    def test_registered_package(self):
+        result = self.play()
+        self.assertEqual(result["SANGIL_APPLICATION_ID"], "kr.sangil.myhiking")
+        self.assertEqual(result["SANGIL_VERSION_CODE"], "801")
+        self.assertEqual(result["SANGIL_VERSION_NAME"], "1.2.801")
+        self.assertEqual(result["SANGIL_EXPECTED_UPLOAD_SHA256"], "ab" * 32)
+
+    def test_never_decrease_run_version(self):
+        self.assertEqual(self.play(PLAY_MAX_VERSION="0")["SANGIL_VERSION_CODE"], "712")
+
+    def test_push_cannot_build_registered_app(self):
+        with self.assertRaises(ValueError):
+            self.play(GITHUB_EVENT_NAME="push")
+
+    def test_missing_or_invalid_public_metadata(self):
+        for fields in ({"PLAY_MAX_VERSION": ""}, {"PLAY_MAX_VERSION": "-1"}, {"PLAY_MAX_VERSION": str(MAX_VERSION_CODE)}, {"PLAY_UPLOAD_SHA256": ""}, {"PLAY_UPLOAD_SHA256": "a" * 64 + "\nOTHER=bad"}):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                self.play(**fields)
+
+    def test_preview_rejects_play_inputs(self):
+        with self.assertRaises(ValueError):
+            choose(self.env | {"PLAY_MAX_VERSION": "0"})
+
+    def test_unknown_target(self):
+        with self.assertRaises(ValueError):
+            choose(self.env | {"REQUESTED_TARGET": "arbitrary"})
+
+if __name__ == "__main__":
+    unittest.main()
