@@ -6,9 +6,9 @@ const start=html.indexOf('function completeFinishedRecord(){');
 const end=html.indexOf('function addMark(',start);
 assert.ok(start>=0&&end>start);
 const source=html.slice(start,end);
-let saved=[],fail=true,persisted=null,removed=0;
+let saved=[],fail=true,persisted=null,removed=0,followEnded=0;
 const noop=()=>{};
-const c={trip:{id:123,state:'done',points:[{lat:35,lon:128}]},demo:false,focusNext:true,CURRENT:'current',loadRecords:()=>saved.slice(),saveRecords:r=>{if(fail)return false;saved=JSON.parse(JSON.stringify(r));return true},persist:()=>{persisted=JSON.parse(JSON.stringify(c.trip))},localStorage:{removeItem:()=>removed++},toast:noop,updateStats:noop,clearSavedRoute:noop,draw:noop,renderRecords:noop,speakHike:noop};
+const c={trip:{id:123,state:'done',points:[{lat:35,lon:128}]},demo:false,focusNext:true,CURRENT:'current',RECEIVED_ROUTES:'sangil-received-routes-v1',loadRecords:()=>saved.slice(),saveRecords:r=>{if(fail)return false;saved=JSON.parse(JSON.stringify(r));return true},persist:()=>{persisted=JSON.parse(JSON.stringify(c.trip))},localStorage:{removeItem:()=>removed++},toast:noop,updateStats:noop,clearSavedRoute:noop,endFollowing:()=>followEnded++,draw:noop,renderRecords:noop,speakHike:noop};
 vm.createContext(c);
 vm.runInContext(source,c);
 c.completeFinishedRecord();
@@ -16,11 +16,13 @@ assert.equal(c.trip.id,123);
 assert.equal(persisted.points.length,1);
 assert.equal(removed,0);
 assert.equal(saved.length,0);
+assert.equal(followEnded,0);
 fail=false;
 c.completeFinishedRecord();
 assert.equal(saved.length,1);
 assert.equal(c.trip,null);
 assert.equal(removed,1);
+assert.equal(followEnded,1);
 c.trip=persisted;
 c.completeFinishedRecord();
 assert.equal(saved.length,1);
@@ -56,7 +58,7 @@ console.log('Existing record overwrite guard: PASS');
 const lifecycleStart=html.indexOf('function pause(){');
 assert.ok(lifecycleStart>=0&&end>lifecycleStart);
 let nativeCalls=[],demoWrites=0,demoRemovals=0;
-const lifecycle={trip:{id:456,state:'running',demo:true,segmentStarted:Date.now(),accMs:0,points:[]},demo:true,focusNext:true,CURRENT:'current',selectedMountain:null,window:{SangilNative:{pauseTracking:()=>nativeCalls.push('pause'),resumeTracking:()=>nativeCalls.push('resume'),stopTracking:()=>nativeCalls.push('stop')}},recoverNativeGps:()=>nativeCalls.push('recover'),confirm:()=>true,closeRest:noop,$:()=>({value:''}),loadRecords:()=>{throw Error('demo must not read saved records')},saveRecords:()=>{demoWrites++;return true},persist:noop,localStorage:{removeItem:()=>demoRemovals++},toast:noop,updateStats:noop,clearSavedRoute:noop,draw:noop,renderRecords:noop,speakHike:noop,Date};
+const lifecycle={trip:{id:456,state:'running',demo:true,segmentStarted:Date.now(),accMs:0,points:[]},demo:true,focusNext:true,CURRENT:'current',RECEIVED_ROUTES:'sangil-received-routes-v1',selectedMountain:null,window:{SangilNative:{pauseTracking:()=>nativeCalls.push('pause'),resumeTracking:()=>nativeCalls.push('resume'),stopTracking:()=>nativeCalls.push('stop')}},recoverNativeGps:()=>nativeCalls.push('recover'),confirm:()=>true,closeRest:noop,$:()=>({value:''}),loadRecords:()=>{throw Error('demo must not read saved records')},saveRecords:()=>{demoWrites++;return true},persist:noop,localStorage:{removeItem:()=>demoRemovals++},toast:noop,updateStats:noop,clearSavedRoute:noop,endFollowing:()=>followEnded++,draw:noop,renderRecords:noop,speakHike:noop,Date};
 vm.createContext(lifecycle);
 const stepsStart=html.indexOf('function updateWorkoutSteps(){');
 const stepsEnd=html.indexOf('function start(){',stepsStart);
@@ -80,7 +82,7 @@ console.log('Demo lifecycle isolates native GPS and saved records: PASS');
  assert.ok(gpxStart>=0&&gpxEnd>gpxStart);
  const point=(lat,lon,localName='trkpt')=>({localName,getAttribute:k=>k==='lat'?lat:lon});
  let fixture={root:'gpx',errors:[],tracks:[],routes:[]};
- class FixtureParser{parseFromString(){return {documentElement:{localName:fixture.root},getElementsByTagName:()=>fixture.errors,getElementsByTagNameNS:(_ns,name)=>name==='trkseg'?fixture.tracks:fixture.routes}}}
+ class FixtureParser{parseFromString(){return {documentElement:{localName:fixture.root,children:[{localName:'trk',children:[{localName:'name',textContent:'회원 공유 코스'}]}]},getElementsByTagName:()=>fixture.errors,getElementsByTagNameNS:(_ns,name)=>name==='trkseg'?fixture.tracks:fixture.routes}}}
  const gpxContext={DOMParser:FixtureParser};
  vm.runInNewContext(html.slice(gpxStart,gpxEnd),gpxContext);
  const parse=gpxContext.parseGpxPreview;
@@ -88,6 +90,7 @@ console.log('Demo lifecycle isolates native GPS and saved records: PASS');
  fixture.routes=[{children:[point('37','127','rtept'),point('37.01','127.01','rtept')]}];
  const preview=parse('<gpx/>');
  assert.equal(preview.imported,true);
+ assert.equal(preview.name,"회원 공유 코스");
  assert.equal(JSON.stringify(preview.segments.map(s=>s.length)),'[2,1,2,2]');
  assert.equal(preview.points.length,7);
  for(const p of [point(null,'128'),point('','128'),point('91','128'),point('35','181'),point('0','0')]){
@@ -146,7 +149,7 @@ console.log('Demo lifecycle isolates native GPS and saved records: PASS');
  const persistEnd=html.indexOf('function km(',persistStart);
  assert.ok(persistStart>=0&&persistEnd>persistStart);
  let checkpointRaw=null,checkpointWrites=0,checkpointFailures=0,writeBlocked=false,readBlocked=false;
- const pc={trip:{id:123,state:'running',distance:0,points:[]},CURRENT:'current',toast:()=>checkpointFailures++,localStorage:{
+ const pc={trip:{id:123,state:'running',distance:0,points:[]},CURRENT:'current',RECEIVED_ROUTES:'sangil-received-routes-v1',toast:()=>checkpointFailures++,localStorage:{
   getItem:()=>{if(readBlocked)throw Error('storage read unavailable');return checkpointRaw;},
   setItem:(_key,value)=>{if(writeBlocked)throw Error('quota');checkpointRaw=value;checkpointWrites++;}
  }};
@@ -169,12 +172,12 @@ console.log('Demo lifecycle isolates native GPS and saved records: PASS');
  const deletionEnd=html.indexOf('\n',deletionStart);
  assert.ok(deletionStart>=0&&deletionEnd>deletionStart);
  const deletionSource=html.slice(deletionStart,deletionEnd);
- const personalKeys=['records','current','sangil-weight-kg','sangil-local-profile','sangil-unified-v2','sangil_selected_mountain_v1'];
+ const personalKeys=['records','current','sangil-received-routes-v1','sangil-weight-kg','sangil-local-profile','sangil-unified-v2','sangil_selected_mountain_v1'];
  function deletionFixture(opts={}){
   const entries=new Map(personalKeys.map(k=>[k,'personal']));
   entries.set('unrelated','keep');
   const calls=[],alerts=[];let handler;
-  const ctx={trip:opts.trip||null,STORE:'records',CURRENT:'current',
+  const ctx={trip:opts.trip||null,STORE:'records',CURRENT:'current',RECEIVED_ROUTES:'sangil-received-routes-v1',
    $:()=>({addEventListener:(_event,fn)=>{handler=fn;}}),
    toast:()=>calls.push('blocked'),confirm:()=>opts.confirm!==false,prompt:()=>opts.word===undefined?'삭제':opts.word,
    alert:msg=>alerts.push(msg),location:{reload:()=>calls.push('reload')},
@@ -186,10 +189,10 @@ console.log('Demo lifecycle isolates native GPS and saved records: PASS');
   return {entries,calls,alerts};
  }
  for(const opts of [{trip:{state:'running'}},{confirm:false},{word:'cancel'}]){
-  const d=deletionFixture(opts);assert.equal(d.entries.size,7);assert.ok(!d.calls.includes('gps'));assert.equal(d.alerts.length,0);
+  const d=deletionFixture(opts);assert.equal(d.entries.size,8);assert.ok(!d.calls.includes('gps'));assert.equal(d.alerts.length,0);
  }
  for(const opts of [{gps:false},{noBridge:true},{steps:false}]){
-  const d=deletionFixture(opts);assert.equal(d.entries.size,7);assert.ok(d.alerts[0].includes('실패'));
+  const d=deletionFixture(opts);assert.equal(d.entries.size,8);assert.ok(d.alerts[0].includes('실패'));
  }
  for(const opts of [{},{browser:true}]){
   const d=deletionFixture(opts);assert.equal(d.entries.size,1);assert.equal(d.entries.get('unrelated'),'keep');assert.ok(d.alerts[0].includes('삭제했습니다'));assert.ok(d.calls.includes('reload'));
@@ -203,19 +206,19 @@ console.log('Demo lifecycle isolates native GPS and saved records: PASS');
  const deletionEnd=html.indexOf('\n',deletionStart);
  assert.ok(deletionStart>=0&&deletionEnd>deletionStart);
  function nativeDeletionOrderFixture(options={}){
-  const keys=['records','current','sangil-weight-kg','sangil-local-profile','sangil-unified-v2','sangil_selected_mountain_v1'];
+  const keys=['records','current','sangil-received-routes-v1','sangil-weight-kg','sangil-local-profile','sangil-unified-v2','sangil_selected_mountain_v1'];
   const store=new Map([...keys,'unrelated'].map(k=>[k,'data']));
   const calls=[];let handler;
   const bridge={deleteGpsBackup:()=>{calls.push('gps');return options.gps!==false},deleteStepData:()=>{calls.push('steps');return options.steps!==false}};
-  const ctx={trip:options.trip||null,STORE:'records',CURRENT:'current',window:options.web?{}:{SangilNative:bridge},$:()=>({addEventListener:(_,fn)=>{handler=fn}}),toast:()=>calls.push('blocked'),confirm:()=>options.confirm!==false,prompt:()=>options.typed===false?'취소':'삭제',localStorage:{removeItem:k=>store.delete(k),getItem:k=>store.get(k)??null},alert:m=>calls.push(m),location:{reload:()=>calls.push('reload')}};
+  const ctx={trip:options.trip||null,STORE:'records',CURRENT:'current',RECEIVED_ROUTES:'sangil-received-routes-v1',window:options.web?{}:{SangilNative:bridge},$:()=>({addEventListener:(_,fn)=>{handler=fn}}),toast:()=>calls.push('blocked'),confirm:()=>options.confirm!==false,prompt:()=>options.typed===false?'취소':'삭제',localStorage:{removeItem:k=>store.delete(k),getItem:k=>store.get(k)??null},alert:m=>calls.push(m),location:{reload:()=>calls.push('reload')}};
   vm.runInNewContext(html.slice(deletionStart,deletionEnd),ctx);
   handler();return {store,calls};
  }
  for(const options of [{trip:{state:'running'}},{confirm:false},{typed:false}]){
-  const result=nativeDeletionOrderFixture(options);assert.equal(result.store.size,7);assert.ok(!result.calls.includes('gps'));
+  const result=nativeDeletionOrderFixture(options);assert.equal(result.store.size,8);assert.ok(!result.calls.includes('gps'));
  }
- const gpsFailure=nativeDeletionOrderFixture({gps:false});assert.equal(gpsFailure.store.size,7);assert.ok(!gpsFailure.calls.includes('steps'));assert.ok(gpsFailure.calls.some(x=>x.includes('실패')));
- const stepFailure=nativeDeletionOrderFixture({steps:false});assert.equal(stepFailure.store.size,7);assert.ok(stepFailure.calls.some(x=>x.includes('실패')));
+ const gpsFailure=nativeDeletionOrderFixture({gps:false});assert.equal(gpsFailure.store.size,8);assert.ok(!gpsFailure.calls.includes('steps'));assert.ok(gpsFailure.calls.some(x=>x.includes('실패')));
+ const stepFailure=nativeDeletionOrderFixture({steps:false});assert.equal(stepFailure.store.size,8);assert.ok(stepFailure.calls.some(x=>x.includes('실패')));
  for(const options of [{},{web:true}]){
   const result=nativeDeletionOrderFixture(options);assert.equal(result.store.size,1);assert.equal(result.store.get('unrelated'),'data');assert.ok(result.calls.some(x=>x.includes('삭제했습니다')));
  }
