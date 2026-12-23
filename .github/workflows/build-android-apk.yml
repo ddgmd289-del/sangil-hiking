@@ -1,7 +1,7 @@
-name: Build registered MYHIKING first closed-test AAB candidate
+name: Build MYHIKING closed-test course-follow update candidate
 on:
   push:
-    branches: [release/play-closed-test-20261223]
+    branches: [release/play-closed-test-course-follow-20261223]
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -9,13 +9,11 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
-      - name: Confirm isolated first-upload candidate identity
+      - name: Confirm isolated closed-test update identity
         env:
-          # Owner-provided Play Console screenshots show an empty bundle library
-          # and no upload-key section; this is a first-upload candidate, not a
-          # confirmation from Play that any upload certificate has been accepted.
-          REQUESTED_TARGET: play-first-candidate
-          PLAY_MAX_VERSION: '0'
+          # Published test bundle observed: version 715. Verify latest used code in Play before upload.
+          REQUESTED_TARGET: play-update-candidate
+          PLAY_MAX_VERSION: '715'
           # Pin the public SHA-256 digest from successful CI run 51217890491.
           PLAY_UPLOAD_SHA256: 'efdc5331f89804ee2aec06fcd2e8ab7c4050fb023192d0ac519a7b78e5a1d29a'
         run: |
@@ -517,6 +515,22 @@ jobs:
                           startActivity(Intent.createChooser(intent, "지도 위치 공유"))
                       } catch (e: Exception) { Toast.makeText(this@MainActivity, "공유 실패: " + e.message, Toast.LENGTH_LONG).show() }
                   } }
+                  @JavascriptInterface fun shareRoute(gpx: String) { runOnUiThread {
+                      try {
+                          require(gpx.startsWith("<?xml") && gpx.toByteArray(Charsets.UTF_8).size <= 10 * 1024 * 1024) { "GPX 데이터 오류" }
+                          val dir = java.io.File(cacheDir, "shared").apply { mkdirs() }
+                          val file = java.io.File(dir, "sangil_route_" + java.util.UUID.randomUUID().toString() + ".gpx")
+                          file.writeText(gpx, Charsets.UTF_8)
+                          val uri = FileProvider.getUriForFile(this@MainActivity, "${packageName}.share", file)
+                          val intent = Intent(Intent.ACTION_SEND).apply {
+                              type = "application/gpx+xml"
+                              putExtra(Intent.EXTRA_STREAM, uri)
+                              addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                              clipData = android.content.ClipData.newRawUri("산행 코스", uri)
+                          }
+                          startActivity(Intent.createChooser(intent, "산행 코스 공유"))
+                      } catch (e: Exception) { exportMessage("코스 공유 실패: " + e.message) }
+                  } }
                   @JavascriptInterface fun shareImage(dataUrl: String) { runOnUiThread {
                       try {
                           val encoded = dataUrl.substringAfter("base64,", "")
@@ -954,7 +968,7 @@ jobs:
           java --class-path "$APKSIG_JAR" scripts/VerifyReleaseSigning.java "$APK" "$AAB" "$CERT" | tee play-verification/signing.txt
           if [ "$SANGIL_RELEASE_TARGET" != preview ]; then
             grep -Fx "release_signer_sha256=$SANGIL_EXPECTED_UPLOAD_SHA256" play-verification/signing.txt
-            echo 'First-upload candidate: verified with previous CI certificate pin, NOT confirmed as the Play upload key. No upload yet. Confirm that Play accepts this key; perform closed testing before production.' >> play-verification/signing.txt
+            echo 'Closed-test update candidate: verified with previous CI certificate pin. Before upload, confirm the latest Play version code and registered upload certificate. No automatic upload.' >> play-verification/signing.txt
           else
             echo 'Preview validation only. Installed app signature and Play Console app signing identity require comparison.' >> play-verification/signing.txt
           fi
@@ -970,7 +984,7 @@ jobs:
           name: SANGIL-GOOGLE-PLAY-AAB-PREVIEW-NOT-FOR-SUBMISSION
           path: app/build/outputs/bundle/release/app-release.aab
       - uses: actions/upload-artifact@v4
-        if: steps.signing.outputs.enabled == 'true' && env.SANGIL_RELEASE_TARGET == 'play-first-candidate'
+        if: steps.signing.outputs.enabled == 'true' && env.SANGIL_RELEASE_TARGET == 'play-update-candidate'
         with:
-          name: SANGIL-FIRST-CLOSED-TEST-AAB-CANDIDATE
+          name: SANGIL-COURSE-FOLLOW-CLOSED-TEST-AAB-CANDIDATE
           path: app/build/outputs/bundle/release/app-release.aab
