@@ -54,7 +54,9 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.10.2'
+          gradle-version: '8.11.1'
+      - name: Install Android 16 SDK for Play submission
+        run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
       # Preview package stays unchanged. A permanent release signing key is required for in-place updates.
       # Never store keystores or passwords in the repository.
       - name: Generate Android project
@@ -99,11 +101,14 @@ jobs:
               digest = hashlib.md5(filename.encode()).hexdigest()
               encoded = urllib.parse.quote(filename, safe='')
               url = f'https://upload.wikimedia.org/wikipedia/commons/{digest[0]}/{digest[:2]}/{encoded}'
-              data = subprocess.check_output(['curl','--fail','--location','--retry','3','--max-time','90','--silent','--show-error','--user-agent','SangilTrekkingBuild/1.0 (github.com/ddgmd289-del/sangil-hiking)',url])
-              with Image.open(io.BytesIO(data)) as photo:
-                  photo.thumbnail((1200,900))
-                  photo.convert('RGB').save(dest / (season+'.jpg'), 'JPEG', quality=84, optimize=True)
-              print(season, (dest / (season+'.jpg')).stat().st_size)
+              try:
+                  data = subprocess.check_output(['curl','--fail','--location','--retry','1','--max-time','25','--silent','--show-error','--user-agent','SangilTrekkingBuild/1.0 (github.com/ddgmd289-del/sangil-hiking)',url])
+                  with Image.open(io.BytesIO(data)) as photo:
+                      photo.thumbnail((1200,900))
+                      photo.convert('RGB').save(dest / (season+'.jpg'), 'JPEG', quality=84, optimize=True)
+                  print(season, (dest / (season+'.jpg')).stat().st_size)
+              except (subprocess.SubprocessError, OSError) as error:
+                  print(f'::warning::Optional seasonal image {season} unavailable: {type(error).__name__}; app uses existing photo-unavailable state')
           PY
           mkdir -p app/src/main/res/drawable
           python3 -m pip install --quiet cairosvg
@@ -147,8 +152,8 @@ jobs:
           EOF
           cat > build.gradle.kts <<'EOF'
           plugins {
-              id("com.android.application") version "8.7.3" apply false
-              id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+              id("com.android.application") version "8.10.1" apply false
+              id("org.jetbrains.kotlin.android") version "2.2.21" apply false
           }
           EOF
           cat > gradle.properties <<'EOF'
@@ -159,8 +164,8 @@ jobs:
           plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
           android {
               namespace = "kr.sangil.myhiking"
-              compileSdk = 35
-              defaultConfig { applicationId = "kr.sangil.myhiking.preview"; minSdk = 26; targetSdk = 35; versionCode = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1); versionName = "1.2.${System.getenv("GITHUB_RUN_NUMBER") ?: "0"}-preview" }
+              compileSdk = 36
+              defaultConfig { applicationId = "kr.sangil.myhiking.preview"; minSdk = 26; targetSdk = 36; versionCode = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1); versionName = "1.2.${System.getenv("GITHUB_RUN_NUMBER") ?: "0"}-preview" }
               signingConfigs {
                   create("stableRelease") {
                       storeFile = file("release-upload.jks")
@@ -221,6 +226,60 @@ jobs:
               private lateinit var web: WebView
               private var speech: TextToSpeech? = null
               private var startAfterPermission = false
+              private var pendingExport: ByteArray? = null
+              private var pendingFilePicker: android.webkit.ValueCallback<Array<android.net.Uri>>? = null
+              private var locateListener: android.location.LocationListener? = null
+              private val locateHandler = android.os.Handler(android.os.Looper.getMainLooper())
+              private val locateManager by lazy { getSystemService(LOCATION_SERVICE) as android.location.LocationManager }
+              private fun cancelLocate() {
+                  locateListener?.let { try { locateManager.removeUpdates(it) } catch (_: Exception) {} }; locateListener = null
+                  locateHandler.removeCallbacksAndMessages(null)
+              }
+              private fun locateOnce() {
+                  if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                      requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), 11); return
+                  }
+                  cancelLocate()
+                  val listener = object : android.location.LocationListener {
+                      override fun onLocationChanged(loc: android.location.Location) {
+                          val age = System.currentTimeMillis() - loc.time
+                          if (age !in -5000L..30000L || !loc.hasAccuracy() || !loc.accuracy.isFinite() || loc.accuracy !in 0f..300f || !loc.latitude.isFinite() || !loc.longitude.isFinite() || kotlin.math.abs(loc.latitude)>90 || kotlin.math.abs(loc.longitude)>180 || (loc.latitude==0.0 && loc.longitude==0.0)) return
+                          val alt = if (loc.hasAltitude() && loc.altitude.isFinite()) loc.altitude.toString() else "null"
+                          web.evaluateJavascript("window.sangilNativeFix?.(${loc.latitude},${loc.longitude},$alt,${loc.accuracy},${loc.time})", null)
+                          cancelLocate()
+                      }
+                      override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+                      override fun onProviderEnabled(provider: String) {}
+                      override fun onProviderDisabled(provider: String) {}
+                  }
+                  locateListener = listener
+                  var registered = false
+                  for (provider in listOf(android.location.LocationManager.GPS_PROVIDER, android.location.LocationManager.NETWORK_PROVIDER)) {
+                      try { if (locateManager.isProviderEnabled(provider)) { locateManager.requestLocationUpdates(provider, 1000L, 0f, listener, android.os.Looper.getMainLooper()); registered = true } } catch (_: Exception) {}
+                  }
+                  if (!registered) { cancelLocate(); exportMessage("휴대폰 위치 서비스를 켜 주세요."); return }
+                  locateHandler.postDelayed({ if (locateListener === listener) { cancelLocate(); exportMessage("현재 위치 수신 지연 · 야외에서 다시 시도해 주세요.") } }, 20000L)
+              }
+              private fun exportMessage(message: String) { Toast.makeText(this, message, Toast.LENGTH_LONG).show() }
+              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+                  super.onActivityResult(requestCode, resultCode, data)
+                  if (requestCode == 31) {
+                      val bytes = pendingExport; pendingExport = null
+                      val uri = data?.data
+                      if (resultCode != RESULT_OK || uri == null || bytes == null) return
+                      if (uri.scheme != "content") { exportMessage("파일 저장 위치가 올바르지 않습니다."); return }
+                      Thread {
+                          try {
+                              requireNotNull(contentResolver.openOutputStream(uri, "w")).use { it.write(bytes) }
+                              runOnUiThread { exportMessage("파일 저장 완료") }
+                          } catch (e: Exception) { runOnUiThread { exportMessage("파일 저장 실패 · 다시 시도해 주세요") } }
+                      }.start()
+                  } else if (requestCode == 32) {
+                      val callback = pendingFilePicker; pendingFilePicker = null
+                      val uri = data?.data
+                      callback?.onReceiveValue(if (resultCode == RESULT_OK && uri != null && uri.scheme == "content") arrayOf(uri) else null)
+                  }
+              }
               private val stepManager by lazy { getSystemService(SENSOR_SERVICE) as android.hardware.SensorManager }
               private val stepSensor by lazy { stepManager.getDefaultSensor(android.hardware.Sensor.TYPE_STEP_COUNTER) }
               private var stepListening = false
@@ -280,6 +339,15 @@ jobs:
                   web.settings.domStorageEnabled = true
                   web.settings.allowFileAccess = true
                   web.webChromeClient = object : WebChromeClient() {
+                      override fun onShowFileChooser(view: WebView?, callback: android.webkit.ValueCallback<Array<android.net.Uri>>?, params: WebChromeClient.FileChooserParams?): Boolean {
+                          if (callback == null) return false
+                          pendingFilePicker?.onReceiveValue(null); pendingFilePicker = callback
+                          try {
+                              val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                              startActivityForResult(picker, 32)
+                          } catch (e: Exception) { pendingFilePicker = null; callback.onReceiveValue(null); exportMessage("파일 선택 화면을 열 수 없습니다.") }
+                          return true
+                      }
                       override fun onConsoleMessage(message: android.webkit.ConsoleMessage?): Boolean {
                           if (message?.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR) {
                               android.util.Log.e("SANGIL_WEB", "${message.message()} at ${message.sourceId()}:${message.lineNumber()}")
@@ -287,7 +355,17 @@ jobs:
                           return super.onConsoleMessage(message)
                       }
                   }
-                  web.webViewClient = WebViewClient()
+                  web.webViewClient = object : WebViewClient() {
+                      override fun shouldOverrideUrlLoading(view: WebView?, request: android.webkit.WebResourceRequest?): Boolean {
+                          if (request == null) return true
+                          val uri = request.url
+                          if (uri.toString() == "file:///android_asset/index.html") return false
+                          if (request.isForMainFrame && uri.scheme == "https") {
+                              try { startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)) } catch (_: Exception) { exportMessage("외부 링크를 열 수 없습니다.") }
+                          }
+                          return true
+                      }
+                  }
                   web.addJavascriptInterface(Bridge(), "SangilNative")
                   web.addJavascriptInterface(Bridge(), "SangilAndroid")
                   // Keep the system clock, signal, battery and navigation bars outside the web content.
@@ -315,10 +393,21 @@ jobs:
                   super.onNewIntent(intent)
                   setIntent(intent)
                   if (intent.action == Intent.ACTION_VIEW && intent.data?.scheme == "sangil" && intent.data?.host == "home") {
-                      web.loadUrl("file:///android_asset/index.html")
+                      web.evaluateJavascript("window.sangilShowHome?.()", null)
                   }
               }
               inner class Bridge {
+                  @JavascriptInterface fun locateOnce() { runOnUiThread { this@MainActivity.locateOnce() } }
+                  @JavascriptInterface fun saveDocument(name: String, content: String, mime: String) { runOnUiThread {
+                      if (pendingExport != null) { exportMessage("기존 파일 저장을 먼저 완료해 주세요."); return@runOnUiThread }
+                      val bytes = content.toByteArray(Charsets.UTF_8)
+                      if (bytes.size > 20 * 1024 * 1024) { exportMessage("파일이 너무 큽니다 (최대 20MB)."); return@runOnUiThread }
+                      val safeName = name.substringAfterLast('/').substringAfterLast('\\').take(180).ifBlank { "sangil-export.json" }
+                      val safeType = mime.substringBefore(';').takeIf { it in setOf("application/json", "application/gpx+xml", "text/csv", "image/svg+xml") } ?: "application/octet-stream"
+                      pendingExport = bytes
+                      try { startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(safeType).putExtra(Intent.EXTRA_TITLE, safeName), 31) }
+                      catch (e: Exception) { pendingExport = null; exportMessage("파일 저장 화면을 열 수 없습니다.") }
+                  } }
                   @JavascriptInterface fun deleteGpsBackup(): Boolean {
                       val task = java.util.concurrent.FutureTask<Boolean> {
                           if (startAfterPermission || TrackingService.active) false
@@ -383,11 +472,11 @@ jobs:
                       try { val i = Intent(this@MainActivity, TrackingService::class.java).setAction("START"); startForegroundService(i) }
                       catch (e: Exception) { Toast.makeText(this@MainActivity, "GPS 시작 실패: " + e.message, Toast.LENGTH_LONG).show() }
                   } }
-                  @JavascriptInterface fun pauseTracking() { runOnUiThread { startService(Intent(this@MainActivity, TrackingService::class.java).setAction("PAUSE")) } }
+                  @JavascriptInterface fun pauseTracking() { runOnUiThread { startAfterPermission = false; if (TrackingService.active) startService(Intent(this@MainActivity, TrackingService::class.java).setAction("PAUSE")) } }
                   @JavascriptInterface fun resumeTracking() { startTracking() }
                   @JavascriptInterface fun requestPermission() { runOnUiThread { requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), 10) } }
                   @JavascriptInterface fun closeApp() { runOnUiThread { finish() } }
-                  @JavascriptInterface fun stopTracking() { runOnUiThread { stopService(Intent(this@MainActivity, TrackingService::class.java)) } }
+                  @JavascriptInterface fun stopTracking() { runOnUiThread { startAfterPermission = false; stopService(Intent(this@MainActivity, TrackingService::class.java)) } }
                   @JavascriptInterface fun speak(text: String) { runOnUiThread { speech?.apply { setSpeechRate(0.90f); speak(text, TextToSpeech.QUEUE_FLUSH, null, "sangil") } } }
                   @JavascriptInterface fun shareText(text: String) { runOnUiThread {
                       try {
@@ -416,6 +505,7 @@ jobs:
                   @JavascriptInterface fun getGpsDiagnostics(): String {
                       val prefs = getSharedPreferences("sangil_gps", MODE_PRIVATE)
                       val o = org.json.JSONObject()
+                      o.put("serviceActive", TrackingService.active)
                       o.put("finePermission", checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED)
                       o.put("lastFixTime", prefs.getLong("lastFixTime", 0L))
                       o.put("lastAccuracy", prefs.getFloat("lastAccuracy", -1f).toDouble())
@@ -434,6 +524,7 @@ jobs:
               }
               override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
                   super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+                  if (requestCode == 11) { if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) locateOnce(); return }
                   if (requestCode == 21) { startSteps(); web.evaluateJavascript("window.sangilRefreshSteps?.()", null); return }
                   if (requestCode != 10) return
                   val shouldStart = startAfterPermission
@@ -445,9 +536,9 @@ jobs:
                       Toast.makeText(this, "정확한 위치 권한이 필요합니다. 설정에서 위치 권한을 허용해 주세요.", Toast.LENGTH_LONG).show()
                   }
               }
-              override fun onStart() { super.onStart(); val filter = android.content.IntentFilter("kr.sangil.myhiking.FIX"); val errors = android.content.IntentFilter("kr.sangil.myhiking.GPS_ERROR"); if (Build.VERSION.SDK_INT >= 33) { registerReceiver(receiver, filter, android.content.Context.RECEIVER_NOT_EXPORTED); registerReceiver(gpsErrorReceiver, errors, android.content.Context.RECEIVER_NOT_EXPORTED) } else { registerReceiver(receiver, filter); registerReceiver(gpsErrorReceiver, errors) } }
-              override fun onStop() { unregisterReceiver(receiver); unregisterReceiver(gpsErrorReceiver); super.onStop() }
-              override fun onDestroy() { stepManager.unregisterListener(stepListener); stepListening = false; speech?.shutdown(); web.destroy(); super.onDestroy() }
+              override fun onStart() { super.onStart(); val filter = android.content.IntentFilter("kr.sangil.myhiking.FIX"); val errors = android.content.IntentFilter("kr.sangil.myhiking.GPS_ERROR"); androidx.core.content.ContextCompat.registerReceiver(this, receiver, filter, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED); androidx.core.content.ContextCompat.registerReceiver(this, gpsErrorReceiver, errors, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED) }
+              override fun onStop() { cancelLocate(); unregisterReceiver(receiver); unregisterReceiver(gpsErrorReceiver); super.onStop() }
+              override fun onDestroy() { stepManager.unregisterListener(stepListener); stepListening = false; cancelLocate(); pendingFilePicker?.onReceiveValue(null); pendingFilePicker = null; pendingExport = null; speech?.shutdown(); web.destroy(); super.onDestroy() }
           }
           EOF
           cat > app/src/main/java/kr/sangil/myhiking/TrackingService.kt <<'EOF'
@@ -473,7 +564,7 @@ jobs:
               override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
                   if (intent == null) { stopSelf(); return START_NOT_STICKY }
                   if (intent.action == "STOP") { stopSelf(); return START_NOT_STICKY }
-                  if (intent?.action == "PAUSE") { try { location.removeUpdates(this) } catch (_: Exception) {}; return START_NOT_STICKY }
+                  if (intent?.action == "PAUSE") { try { location.removeUpdates(this) } catch (_: Exception) {}; stopSelf(); return START_NOT_STICKY }
                   // Tapping the ongoing GPS notification returns to the existing activity.
                   val openApp = Intent(this, MainActivity::class.java).apply {
                       addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -671,6 +762,7 @@ jobs:
               if app_id!='kr.sangil.myhiking.preview':
                   raise SystemExit(f'{apk}: unexpected package {app_id}')
               if int(code)<1: raise SystemExit(f'{apk}: invalid versionCode')
+              if "targetSdkVersion:'36'" not in info: raise SystemExit(f'{apk}: expected target API 36')
               if int(code)!=int(os.environ["GITHUB_RUN_NUMBER"]):
                   raise SystemExit(f"{apk}: versionCode does not match build run")
               print(f'{apk}: package={app_id}, versionCode={code}, versionName={name}; preview only, NOT proven compatible with existing app')
@@ -728,7 +820,7 @@ jobs:
                   if flavor == 'release': continue
                   raise SystemExit('Missing debug APK')
               with zipfile.ZipFile(apk) as z:
-                  for filename in ('index.html','build-info.txt','scenery/spring.jpg','scenery/summer.jpg','scenery/autumn.jpg','scenery/winter.jpg'):
+                  for filename in ('index.html','build-info.txt',*[str(p.relative_to('app/src/main/assets')) for p in sorted(Path('app/src/main/assets/scenery').glob('*.jpg'))]):
                       name='assets/'+filename
                       if name not in z.namelist():
                           raise SystemExit(f'{apk}: missing {name}')

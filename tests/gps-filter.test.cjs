@@ -142,7 +142,8 @@ assert.equal(productionPace({started:t0,rests:[],restStarted:t0+300000,pauseReas
 
 // A manual resume marker must survive backup replays even if restored rest metadata is incomplete.
 assert.match(html,/if\(trip\.resumeBreakPending&&trip\.resumeWasManual\)cur\.manualResumeBoundary=true/,'Manual resume records a durable GPS segment boundary');
-assert.match(html,/trip\.resumeWasManual=true/,'Manual resume arms the boundary marker');
+assert.match(html,/const wasManual=trip\.pauseReason!=='auto'/,'Manual resume is distinguished from automatic pause');
+assert.match(html,/trip\.resumeWasManual=wasManual/,'Only a manual resume arms the durable boundary marker');
 assert.match(html,/p\.manualResumeBoundary\|\|crossesRest/,'Backup replay preserves the explicit pause boundary');
 
 // Android must not restart GPS recording after process death without a new user action.

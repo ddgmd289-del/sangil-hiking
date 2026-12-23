@@ -288,7 +288,7 @@ function draw(){
  if(focusNext&&position&&!viewedRecord){map.setView([position.lat,position.lon],16);focusNext=false}
 }
 function geoError(e){if(!window.SangilNative||Date.now()-lastFix>30000)$('#gpsStatus').textContent='보조 GPS 연결 안 됨';if(!window.SangilNative)toast('GPS 확인 실패: '+(e?.message||'위치 권한을 확인하세요.'))}
-window.sangilNativeFix=function(lat,lon,alt,accuracy,t){onFix({coords:{latitude:Number(lat),longitude:Number(lon),altitude:Number(alt),accuracy:Number(accuracy)},timestamp:Number(t)})};
+window.sangilNativeFix=function(lat,lon,alt,accuracy,t){onFix({coords:{latitude:Number(lat),longitude:Number(lon),altitude:alt==null?null:Number(alt),accuracy:Number(accuracy)},timestamp:Number(t)})};
 function onFix(p){const c=p.coords;const cur={lat:c.latitude,lon:c.longitude,alt:c.altitude,accuracy:c.accuracy,t:p.timestamp==null?Date.now():Number(p.timestamp)};if(!Number.isFinite(cur.lat)||!Number.isFinite(cur.lon)||Math.abs(cur.lat)>90||Math.abs(cur.lon)>180||(cur.lat===0&&cur.lon===0)||!Number.isFinite(cur.accuracy)||cur.accuracy<0||!Number.isFinite(cur.t)||cur.t<Date.now()-86400000||cur.t>Date.now()+60000||cur.accuracy>300)return;if(position&&cur.t===position.t&&cur.lat===position.lat&&cur.lon===position.lon)return;if(position&&cur.t<position.t-30000)return;if(trip&&!trip.demo&&Number.isFinite(Number(trip.started))&&cur.t<Number(trip.started)-5000)return;if(trip&&!trip.demo&&trip.points?.length&&cur.t<=trip.points.at(-1).t)return;if(trip&&!trip.demo&&trip.state==='paused'&&position&&cur.t<position.t)return;if(!position||cur.t>=position.t){position=cur;lastFix=Date.now();$('#coord').textContent=cur.lat.toFixed(4)+', '+cur.lon.toFixed(4);$('#gpsStatus').textContent='GPS 위치 확인 · 오차 약 '+Math.round(cur.accuracy||0)+'m';$('#safetyCoord').textContent=`위도 ${cur.lat.toFixed(6)} / 경도 ${cur.lon.toFixed(6)} / 오차 약 ${Math.round(cur.accuracy||0)}m`;}if(trip&&!trip.demo&&cur.accuracy<=200){
   // Set the start marker from the first accepted tracking fix, not a 200m-error fix.
   const anchor=trip.stationaryAnchor||trip.points.at(-1)||cur;
@@ -419,6 +419,34 @@ function recoverNativeGps(){
    if(!autoPauseEvidenceCache.has(r))autoPauseEvidenceCache.set(r,autoPauseHasWalkingEvidence(r));
    return !autoPauseEvidenceCache.get(r);
   };
+  // When the WebView is asleep, an open automatic pause never gets the live
+  // resume callback. Find the first sustained movement using native fixes.
+  // Manual rests are never reopened by GPS. Weak/no movement keeps the auto pause open.
+  if(trip.state==='paused'&&trip.pauseReason==='auto'&&Number.isFinite(Number(trip.restStarted))&&Number(trip.restStarted)>0){
+   const start=Number(trip.restStarted),accurate=backupFixes.filter(p=>p.t>=start&&p.accuracy<=20);
+   let origin=null,previous=null,distance=0,legs=0,resumedAt=null;
+   for(const p of accurate){
+    if(!previous){origin=previous=p;continue}
+    const dt=(p.t-previous.t)/1000,leg=km(previous,p);
+    if(dt<=0)continue;
+    if(dt>30||leg/dt>(trip.activity==='달리기'?.0055:.0033)){origin=previous=p;distance=legs=0;continue}
+    const noise=Math.max(.005,((p.accuracy||0)+(previous.accuracy||0))*.18/1000);
+    if(leg<noise)continue;
+    distance+=leg;legs++;previous=p;
+    const net=km(origin,p);
+    if(legs>=3&&distance>=.045&&net>=.8*distance){resumedAt=origin.t;break}
+    if(p.t-origin.t>90000||net<distance*.4){origin=previous=p;distance=legs=0}
+   }
+   if(resumedAt!==null){
+    // Keep a genuine rest up to the first proven moving fix; a fix at the
+    // resume boundary belongs to the moving segment, not the rest.
+    const end=Math.max(start,resumedAt-1);
+    if(end>start){trip.rests=Array.isArray(trip.rests)?trip.rests:[];trip.rests.push({started:start,ended:end,type:'auto'});trip.restMs=(Number(trip.restMs)||0)+(end-start)}
+    trip.restStarted=null;trip.pauseReason=null;trip.state='running';trip.segmentStarted=resumedAt;
+    trip.stationarySince=null;trip.stationaryAnchor=null;trip.stationaryLastFixT=null;trip.pauseAnchor=null;trip.resumeCandidates=0;trip.resumeBreakPending=false;
+    persist();updateStats();
+   }
+  }
   const recovered=[];
   for(const line of raw.split(/\r?\n/)){
    if(!line.trim())continue;
@@ -429,6 +457,7 @@ function recoverNativeGps(){
    const fix={lat:Number(p.lat),lon:Number(p.lng),alt:p.alt==null||(typeof p.alt!=='number'&&typeof p.alt!=='string')||(typeof p.alt==='string'&&!p.alt.trim())||!Number.isFinite(Number(p.alt))?null:Number(p.alt),accuracy:Number(p.accuracy),t:Number(p.time)};
    if(!Number.isFinite(fix.lat)||!Number.isFinite(fix.lon)||Math.abs(fix.lat)>90||Math.abs(fix.lon)>180||(fix.lat===0&&fix.lon===0)||!Number.isFinite(fix.t)||fix.t<=0||!Number.isFinite(fix.accuracy)||fix.accuracy<0||fix.accuracy>65)continue;
    if(fix.t<trip.started||fix.t>Date.now()+5000)continue;
+   if(trip.state==='paused'&&trip.pauseReason==='auto'&&trip.restStarted&&fix.t>=Number(trip.restStarted))continue;
    // Manual pauses always block recovery. Auto pauses require walking evidence inside the rest interval; later movement alone cannot prove earlier movement.
    if((Array.isArray(trip.rests)?trip.rests:[]).some(r=>r&&(r.type==='manual'||autoPauseBlocks(r))&&Number.isFinite(Number(r.started))&&Number.isFinite(Number(r.ended))&&fix.t>=Number(r.started)&&fix.t<=Number(r.ended))||(trip.pauseReason==='manual'&&trip.restStarted&&fix.t>=trip.restStarted))continue;
    const key=fix.t+':'+fix.lat+':'+fix.lon;
@@ -509,12 +538,12 @@ function checkpointWorkout(){if(!trip||trip.demo||trip.state==='done')return;upd
 function restoreVisibleWorkout(){if(!trip||trip.demo||trip.state==='done')return;recoverNativeGps();updateWorkoutSteps();}
 document.addEventListener('visibilitychange',()=>{if(document.hidden)checkpointWorkout();else restoreVisibleWorkout()});
 window.addEventListener('pagehide',checkpointWorkout);
-function requestLocation(){if(window.SangilNative){try{window.SangilNative.startTracking();$('#gpsStatus').textContent='Android GPS 수신 대기 · 위치 권한 확인'}catch(e){toast('Android GPS 연결 실패 · 브라우저 위치 수신도 시도합니다')}}if(!navigator.geolocation){toast('이 브라우저는 GPS 기능을 지원하지 않습니다.');return}if(!isSecureContext&&!window.SangilNative){toast('GPS는 HTTPS 웹사이트에서 사용해야 합니다.');return}navigator.geolocation.getCurrentPosition(onFix,geoError,{enableHighAccuracy:true,timeout:16000,maximumAge:2000});if(watchId===null)watchId=navigator.geolocation.watchPosition(onFix,e=>{if(!window.SangilNative||Date.now()-lastFix>30000)$('#gpsStatus').textContent='보조 GPS 연결 불안정 · '+(e?.message||'위치 권한 확인');}, {enableHighAccuracy:true,maximumAge:1000,timeout:20000})}
+function requestLocation(){const recording=!!trip&&!trip.demo&&(trip.state==='running'||(trip.state==='paused'&&trip.pauseReason==='auto'));if(window.SangilNative&&!recording&&window.SangilNative.locateOnce){if(!trip?.demo)try{window.SangilNative.locateOnce();$('#gpsStatus').textContent='현재 위치 확인 중'}catch(e){toast('현재 위치 확인 실패')}return}if(window.SangilNative&&recording){try{window.SangilNative.startTracking();$('#gpsStatus').textContent='Android GPS 수신 대기 · 위치 권한 확인'}catch(e){toast('Android GPS 연결 실패 · 브라우저 위치 수신도 시도합니다')}}if(!navigator.geolocation){toast('이 브라우저는 GPS 기능을 지원하지 않습니다.');return}if(!isSecureContext&&!window.SangilNative){toast('GPS는 HTTPS 웹사이트에서 사용해야 합니다.');return}navigator.geolocation.getCurrentPosition(onFix,geoError,{enableHighAccuracy:true,timeout:16000,maximumAge:2000});if(recording&&watchId===null)watchId=navigator.geolocation.watchPosition(onFix,e=>{if(!window.SangilNative||Date.now()-lastFix>30000)$('#gpsStatus').textContent='보조 GPS 연결 불안정 · '+(e?.message||'위치 권한 확인');}, {enableHighAccuracy:true,maximumAge:1000,timeout:20000})}
 function updateWorkoutSteps(){if(!trip||trip.demo||trip.state==='done')return;try{const state=JSON.parse(window.SangilNative?.savedSteps?.()||'null');if(!state?.available||!state.allowed||!state.ready||!Number.isSafeInteger(state.lifetime)||state.lifetime<0||!Number.isInteger(state.boot)||state.boot<0)return;const previous=trip.stepSample;if(previous&&previous.boot===state.boot&&state.lifetime>=previous.lifetime){trip.workoutSteps=(Number.isSafeInteger(trip.workoutSteps)?trip.workoutSteps:0)+state.lifetime-previous.lifetime;}else if(!Number.isSafeInteger(trip.workoutSteps)){trip.workoutSteps=0;}trip.stepSample={boot:state.boot,lifetime:state.lifetime};const field=$('#hikeSteps');if(field)field.textContent=trip.workoutSteps.toLocaleString('ko-KR')+' 보';persist();}catch(e){}}
 function start(){if(!window.SangilNative&&(!navigator.geolocation||!isSecureContext)){toast('실제 GPS 기록은 HTTPS 환경에서만 가능합니다. 체험 모드는 사용하실 수 있습니다.');return}if(trip){toast('진행 중인 활동을 먼저 종료하세요.');return}clearSavedRoute();trip={id:Date.now(),activity:selectedActivity,name:$('#hikeName').value.trim()||'오늘의 '+selectedActivity,memo:'',started:Date.now(),segmentStarted:Date.now(),accMs:0,restMs:0,rests:[],stationarySince:null,state:'running',distance:0,points:[],marks:[],startPoint:null,endPoint:null,demo:false};updateWorkoutSteps();focusNext=true;requestLocation();persist();announcedStep=0;updateStats();draw();speakHike(selectedActivity+' 활동을 시작합니다. 안전하게 운동하세요.');toast(selectedActivity+' 기록 시작 · 휴대폰 위치 권한을 허용하고 GPS 수신을 확인해 주세요.');}
 function startDemo(){if(trip){toast('진행 중인 산행을 먼저 종료하세요.');return}clearSavedRoute();demo=true;const t=Date.now(),base={lat:35.259,lon:128.879};const pts=[[0,0],[.001,.001],[.002,.0015],[.003,.0025],[.0038,.003],[.004,.004]].map(([a,b],i)=>({lat:base.lat+a,lon:base.lon+b,accuracy:10,alt:110+i*18,t:t+i*60000}));let d=0;for(let i=1;i<pts.length;i++)d+=km(pts[i-1],pts[i]);trip={id:t,activity:selectedActivity,name:'체험용 가상 '+selectedActivity,started:t,segmentStarted:t,accMs:0,state:'running',distance:d,points:pts,marks:[],demo:true};position=pts.at(-1);focusNext=true;updateStats();draw();toast('체험 모드입니다. 표시된 경로는 실제 산행이 아닙니다.');}
 function pause(){if(!trip||trip.state!=='running')return;if(!trip.demo&&window.SangilNative)try{window.SangilNative.pauseTracking()}catch(e){};trip.accMs+=Date.now()-trip.segmentStarted;trip.state='paused';trip.pauseReason='manual';trip.restStarted=Date.now();persist();updateStats();speakHike('운동을 일시 정지합니다.');toast('운동 기록을 일시 정지했습니다.')}
-function resume(){if(!trip||trip.state!=='paused')return;if(!trip.demo&&window.SangilNative)try{window.SangilNative.resumeTracking()}catch(e){};closeRest();trip.segmentStarted=Date.now();trip.state='running';trip.stationarySince=null;trip.resumeBreakPending=true;trip.resumeWasManual=true;persist();updateStats();speakHike('운동을 재개합니다.');toast('운동 기록을 재개했습니다.')}
+function resume(){if(!trip||trip.state!=='paused')return;const wasManual=trip.pauseReason!=='auto';if(!trip.demo&&window.SangilNative)try{window.SangilNative.resumeTracking()}catch(e){};closeRest();trip.segmentStarted=Date.now();trip.state='running';trip.stationarySince=null;trip.resumeBreakPending=true;trip.resumeWasManual=wasManual;persist();updateStats();speakHike('운동을 재개합니다.');toast('운동 기록을 재개했습니다.')}
 function finalizeRouteDistance(record){
  if(!record||record.demo||!Array.isArray(record.points)||record.points.length<2)return;
  const segments=routeSegments(record.points);
@@ -541,11 +570,11 @@ function finalizeRouteDistance(record){
  if(segments.length!==1)return;
  record.distance=valid;
 }
-function finish(){if(!trip)return;if(trip.state==='done'){completeFinishedRecord();return}if(!confirm(trip.demo?'체험 모드를 종료할까요? 실제 기록으로는 저장되지 않습니다.':'운동을 종료하고 기록을 저장할까요?'))return;if(!trip.demo)recoverNativeGps();updateWorkoutSteps();if(!trip.demo)finalizeRouteDistance(trip);if(trip.state==='running')trip.accMs+=Date.now()-trip.segmentStarted;else closeRest();trip.state='done';if(!trip.demo&&window.SangilNative)try{window.SangilNative.stopTracking()}catch(e){};trip.ended=Date.now();trip.endPoint=trip.points?.length?{...trip.points.at(-1)}:(trip.startPoint?{...trip.startPoint}:null);trip.memo=$('#hikeMemo').value.trim();if(selectedMountain&&!trip.demo)trip.mountain={...selectedMountain};completeFinishedRecord();}
+function finish(){if(!trip)return;if(trip.state==='done'){completeFinishedRecord();return}if(!confirm(trip.demo?'체험 모드를 종료할까요? 실제 기록으로는 저장되지 않습니다.':'운동을 종료하고 기록을 저장할까요?'))return;if(!trip.demo)recoverNativeGps();updateWorkoutSteps();if(!trip.demo)finalizeRouteDistance(trip);if(trip.state==='running')trip.accMs+=Date.now()-trip.segmentStarted;else closeRest();trip.state='done';if(!trip.demo){if(window.SangilNative)try{window.SangilNative.stopTracking()}catch(e){};if(typeof watchId!=='undefined'&&watchId!==null){try{navigator.geolocation.clearWatch(watchId)}catch(e){}watchId=null}}trip.ended=Date.now();trip.endPoint=trip.points?.length?{...trip.points.at(-1)}:(trip.startPoint?{...trip.startPoint}:null);trip.memo=$('#hikeMemo').value.trim();if(selectedMountain&&!trip.demo)trip.mountain={...selectedMountain};completeFinishedRecord();}
 function completeFinishedRecord(){if(!trip||trip.state!=='done')return;if(!trip.demo){const r=loadRecords();if(!r.some(x=>x.id===trip.id)){r.unshift(trip);if(!saveRecords(r)){persist();updateStats();toast('저장 실패 · 기록을 유지합니다. 공간 확보 후 저장 재시도하세요.');return}}toast('운동 기록을 저장했습니다.')}else{toast('체험 모드를 종료했습니다.')}const wasDemo=trip.demo;trip=null;demo=false;if(!wasDemo)try{localStorage.removeItem(CURRENT)}catch{}clearSavedRoute();focusNext=false;updateStats();draw();renderRecords();speakHike('활동을 종료했습니다.');}
 function addMark(label){if(!trip||trip.state==='done'){toast('산행을 시작한 뒤 표시할 수 있습니다.');return}if(!position||!Number.isFinite(position.lat)){toast('먼저 GPS 현재 위치를 확인하세요.');return}if(!trip.demo&&Date.now()-lastFix>90000){toast('GPS 위치가 오래되었습니다. 다시 확인하세요.');return}trip.marks.push({lat:position.lat,lon:position.lon,label,t:Date.now()});persist();draw();toast(label+' 위치가 표시되었습니다.')}
 function xml(v){return String(v??'').replace(/[<>&"']/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;',"'":'&apos;'}[c]))}
-function download(name,content,mime){const a=document.createElement('a'),url=URL.createObjectURL(new Blob([content],{type:mime}));a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),5000)}
+function download(name,content,mime){if(window.SangilNative?.saveDocument){try{window.SangilNative.saveDocument(name,String(content),mime);return}catch(e){toast('파일 저장 화면을 열 수 없습니다.');return}}const a=document.createElement('a'),url=URL.createObjectURL(new Blob([content],{type:mime}));a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),5000)}
 function routeGap(prev,cur){if(!prev)return false;const a=prev.t,b=cur.t;const validTime=v=>v!=null&&v!==''&&typeof v!=='boolean'&&Number.isFinite(Number(v))&&Number(v)>0;return !!cur.breakBefore||!validTime(a)||!validTime(b)||Number(b)-Number(a)>180000||Number(b)<=Number(a)||km(prev,cur)>.5}
 function routeSegments(points){const segments=[];for(const p of (points||[])){if(!p||p.lat==null||p.lon==null||p.lat===''||p.lon===''||typeof p.lat==='boolean'||typeof p.lon==='boolean'||!Number.isFinite(Number(p.lat))||!Number.isFinite(Number(p.lon))||Math.abs(Number(p.lat))>90||Math.abs(Number(p.lon))>180||(Number(p.lat)===0&&Number(p.lon)===0)){if(segments.length&&segments.at(-1).length)segments.push([]);continue}const prev=segments.length?segments.at(-1).at(-1):null;if(!segments.length||!prev||routeGap(prev,p))segments.push([]);segments.at(-1).push(p)}return segments.filter(seg=>seg.length)}
 function gpx(record){const segs=routeSegments(record.points).map(seg=>'<trkseg>'+seg.map(p=>'<trkpt lat="'+Number(p.lat)+'" lon="'+Number(p.lon)+'">'+(p.alt!=null&&p.alt!==''&&typeof p.alt!=='boolean'&&Number.isFinite(Number(p.alt))?'<ele>'+Number(p.alt)+'</ele>':'')+(p.t!=null&&p.t!==''&&typeof p.t!=='boolean'&&Number.isFinite(Number(p.t))&&Number(p.t)>0&&Number(p.t)<=8640000000000000?'<time>'+new Date(Number(p.t)).toISOString()+'</time>':'')+'</trkpt>').join('')+'</trkseg>').join('');const marks=(record.marks||[]).filter(m=>m&&m.lat!=null&&m.lon!=null&&m.lat!==''&&m.lon!==''&&typeof m.lat!=='boolean'&&typeof m.lon!=='boolean'&&Number.isFinite(Number(m.lat))&&Number.isFinite(Number(m.lon))&&Math.abs(Number(m.lat))<=90&&Math.abs(Number(m.lon))<=180&&!(Number(m.lat)===0&&Number(m.lon)===0)).map(m=>'<wpt lat="'+Number(m.lat)+'" lon="'+Number(m.lon)+'"><name>'+xml(m.label)+'</name></wpt>').join('');return '<?xml version="1.0" encoding="UTF-8"?><gpx version="1.1" creator="Sangil" xmlns="http://www.topografix.com/GPX/1/1">'+marks+'<trk><name>'+xml(record.name)+'</name>'+segs+'</trk></gpx>'}
@@ -823,19 +852,32 @@ $('#exportRecordsCsv').addEventListener('click',()=>{
  const records=loadRecords();if(!records.length){toast('내보낼 기록이 없습니다.');return}
  const quote=x=>'"'+String(x??'').replace(/"/g,'""')+'"';
  const lines=[['날짜','활동','산행명','거리(km)','이동시간(초)','휴식시간(초)','GPS점수'].map(quote).join(',')];
- for(const r of records)lines.push([new Date(r.started).toISOString().slice(0,10),r.activity||'등산',r.name||'',Number(r.distance)||0,Math.round((Number(r.accMs)||0)/1000),Math.round((Number(r.restMs)||0)/1000),(r.points||[]).length].map(quote).join(','));
+ for(const r of records)lines.push([new Date(r.started).toISOString().slice(0,10),r.activity||'등산',r.name||'',Number(r.distance)||0,Math.round(paceSeconds(r)),Math.round(restSeconds(r)),(r.points||[]).length].map(quote).join(','));
  download('산길_산행통계_'+new Date().toISOString().slice(0,10)+'.csv','\ufeff'+lines.join('\r\n'),'text/csv;charset=utf-8');
 });
+// Current activities use numeric IDs; older exports may use string IDs or a raw array.
+// Validate without coercing null/blank/boolean coordinates to zero. Keep original IDs and data.
+function validateRecordBackup(payload){
+ const records=Array.isArray(payload)?payload:(payload?.format==='sangil-records'&&payload.version===1?payload.records:null);
+ if(!Array.isArray(records)||records.length>2000)throw Error('format');
+ const scalar=v=>(typeof v==='number'||(typeof v==='string'&&v.trim()!==''))&&Number.isFinite(Number(v));
+ const validId=v=>(typeof v==='number'&&Number.isSafeInteger(v)&&v>0)||(typeof v==='string'&&v.trim()!==''&&v.length<=200);
+ if(!records.every(r=>r&&typeof r==='object'&&!Array.isArray(r)&&validId(r.id)&&scalar(r.started)&&Number(r.started)>0&&Array.isArray(r.points)&&r.points.length<=200000&&r.points.every(p=>p&&scalar(p.lat)&&scalar(p.lon)&&Math.abs(Number(p.lat))<=90&&Math.abs(Number(p.lon))<=180)))throw Error('records');
+ return records;
+}
+function mergeRecordBackup(existing,imported){
+ const ids=new Set(existing.map(r=>String(r.id)));const added=[];
+ for(const record of imported){const id=String(record.id);if(ids.has(id))continue;ids.add(id);added.push(record)}
+ return added;
+}
 $('#restoreRecords').addEventListener('click',()=>$('#restoreRecordsFile').click());
 $('#restoreRecordsFile').addEventListener('change',async e=>{
  const file=e.target.files?.[0];e.target.value='';if(!file)return;
  if(file.size>20*1024*1024){toast('백업 파일이 너무 큽니다 (최대 20MB).');return}
  try{
   const payload=JSON.parse(await file.text());
-  if(payload?.format!=='sangil-records'||payload.version!==1||!Array.isArray(payload.records))throw Error('format');
-  const valid=payload.records.filter(r=>r&&typeof r==='object'&&typeof r.id==='string'&&Number.isFinite(Number(r.started))&&Array.isArray(r.points)&&r.points.length<=200000&&r.points.every(p=>Number.isFinite(Number(p.lat))&&Number.isFinite(Number(p.lon))&&Math.abs(Number(p.lat))<=90&&Math.abs(Number(p.lon))<=180));
-  if(valid.length!==payload.records.length||valid.length>2000)throw Error('records');
-  const existing=loadRecords(),ids=new Set(existing.map(r=>r.id)),added=valid.filter(r=>!ids.has(r.id));
+  const valid=validateRecordBackup(payload);
+  const existing=loadRecords(),added=mergeRecordBackup(existing,valid);
   if(!added.length){toast('새로 추가할 기록이 없습니다.');return}
   if(!confirm(added.length+'개 산행 기록을 기존 기록에 추가할까요? 기존 기록은 유지됩니다.'))return;
   if(saveRecords([...added,...existing])){renderRecords();toast(added.length+'개 기록을 복원했습니다.')}
@@ -962,13 +1004,14 @@ async function searchMountains(q){
   }
  }catch(e){target.textContent='산 정보 검색에 연결하지 못했습니다. 인터넷 연결을 확인하고 다시 시도해 주세요.'}
 }
+window.sangilShowHome=()=>tab('home');
 function tab(name){$$('.screen').forEach(x=>x.classList.toggle('active',x.id==='screen-'+name));$$('.navbtn').forEach(x=>x.classList.toggle('active',x.dataset.tab===name));if(name==='home'&&map)setTimeout(()=>map.invalidateSize({pan:false}),150);if(name==='records')renderRecords()}
 const checks=['날씨 및 일몰시간 확인','충분한 물과 행동식 준비','등산화·여벌옷·우비 준비','휴대전화 배터리·보조배터리 확인','가족에게 산행 코스와 하산 예정시간 공유'];for(let i=0;i<checks.length;i++){let label=document.createElement('label');label.style.cssText='display:flex;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid #edf0ea;font-size:13px';let box=document.createElement('input');box.type='checkbox';box.style.accentColor='#285a43';label.append(box,document.createTextNode(checks[i]));$('#checklist').append(label)}
 $$('.navbtn').forEach(x=>x.addEventListener('click',()=>tab(x.dataset.tab)));$('#mountainFind').addEventListener('click',()=>searchMountains($('#mountainSearch').value));$('#mountainSearch').addEventListener('keydown',e=>{if(e.key==='Enter')searchMountains(e.target.value)});$('#mountainMyRecords').addEventListener('click',()=>tab('records'));function closeMarkPanel(){ $('#markPanel').hidden=true;$('#markToggle').setAttribute('aria-expanded','false'); }
 $('#markToggle').addEventListener('click',()=>{if(!trip||trip.state==='done')return;const panel=$('#markPanel');panel.hidden=!panel.hidden;$('#markToggle').setAttribute('aria-expanded',String(!panel.hidden));});
 $('#markClose').addEventListener('click',closeMarkPanel);
 document.querySelectorAll('[data-mark]').forEach(x=>x.addEventListener('click',()=>{addMark(x.dataset.mark);closeMarkPanel()}));$('#mapCheck').addEventListener('click',()=>showMapDiagnostics());$('#trailToggle').addEventListener('click',loadNearbyTrails);$('#zoomIn').addEventListener('click',()=>map?.zoomIn());$('#zoomOut').addEventListener('click',()=>map?.zoomOut());$('#locate').addEventListener('click',()=>{clearSavedRoute();focusNext=true;requestLocation();if(position&&map)map.setView([position.lat,position.lon],16)});$('#fit').addEventListener('click',()=>{if(map&&viewedRecord?.points?.length>1)map.fitBounds(L.latLngBounds(viewedRecord.points.map(p=>[p.lat,p.lon])),{padding:[45,45]});else if(map&&trip?.points?.length>1)map.fitBounds(L.latLngBounds(trip.points.map(p=>[p.lat,p.lon])),{padding:[35,35]});else if(position&&map)map.setView([position.lat,position.lon],15);else toast('표시할 GPS 경로가 없습니다.')});$('#copyCoords').addEventListener('click',async()=>{if(!position){toast('위치 정보가 없습니다. 홈에서 GPS를 확인하세요.');return}const msg=`현재 위치: 위도 ${position.lat.toFixed(6)}, 경도 ${position.lon.toFixed(6)} (오차 약 ${Math.round(position.accuracy||0)}m)`;try{await navigator.clipboard.writeText(msg);toast('좌표를 복사했습니다.')}catch{prompt('좌표를 직접 복사하세요.',msg)}});$('#exportAll').addEventListener('click',()=>download('산길_기록백업_'+new Date().toISOString().slice(0,10)+'.json',JSON.stringify(loadRecords(),null,2),'application/json'));
-try{const old=JSON.parse(localStorage.getItem(CURRENT));if(old&&old.state==='done'){trip=old;toast('저장 대기 중인 운동기록을 복구했습니다.')}else if(old&&['running','paused'].includes(old.state)){old.state='paused';old.accMs=(old.accMs||0)+(old.segmentStarted?Math.max(0,Math.min(Date.now()-old.segmentStarted,30000)):0);trip=old;selectedActivity=old.activity==='등산'?'산행':(old.activity||'산행');toast('이전 산행 기록을 복구했습니다. 정지 상태로 표시됩니다.')}}catch{}
+try{const old=JSON.parse(localStorage.getItem(CURRENT));if(old&&old.state==='done'){trip=old;toast('저장 대기 중인 운동기록을 복구했습니다.')}else if(old&&['running','paused'].includes(old.state)){trip=old;selectedActivity=old.activity==='등산'?'산행':(old.activity||'산행');let serviceActive=false;try{serviceActive=JSON.parse(window.SangilNative?.getGpsDiagnostics?.()||'{}').serviceActive===true}catch(e){};if(serviceActive&&(old.state==='running'||old.pauseReason==='auto')){recoverNativeGps();toast('진행 중인 활동과 GPS 기록을 복구했습니다.')}else{recoverNativeGps();if(old.state==='running'){old.restStarted=Date.now();old.pauseReason='manual'}else if(!old.restStarted){old.restStarted=Date.now();old.pauseReason='manual'}old.state='paused';toast('이전 산행 기록을 복구했습니다. 재개 또는 종료해 주세요.')}}}catch{}
 if(trip&&document.querySelector('#activityStatus')){document.querySelector('#activityStatus').textContent='복구된 활동: '+(trip.activity==='등산'?'산행':(trip.activity||'산행'))}announcedStep=Math.max(distanceVoiceStep(trip?.distance),distanceVoiceStep(trip?.announcedKm));if(trip&&!trip.demo){trip.announcedKm=announcedStep;persist();}try{updateStats()}catch(e){console.error('SANGIL_ACTIONS',e);const a=document.querySelector('#actions');if(a){a.innerHTML='<button class="btn primary" id="start">▶ 운동 시작</button>';a.querySelector('#start').addEventListener('click',start)}}try{renderRecords()}catch(e){console.error('SANGIL_RECORDS',e)}setTimeout(()=>{try{initMap()}catch(mapError){console.error('SANGIL_MAP_INIT',mapError);const f=document.querySelector('.map-fallback');if(f){f.style.zIndex='2';f.textContent='지도 초기화 오류: '+String(mapError&&mapError.message||mapError)}const status=document.querySelector('#gpsStatus');if(status)status.textContent='지도 오류 · 운동 기록 기능은 사용 가능'}},0);setInterval(()=>{if(trip){$('#duration').textContent=fmtTime(elapsed());$('#hikeDuration').textContent=fmtTime(elapsed());refreshHikeAverageSpeed()}},1000);
 // Check inactivity independently of GPS callback timing; require a recent accurate fix.
 setInterval(()=>{
