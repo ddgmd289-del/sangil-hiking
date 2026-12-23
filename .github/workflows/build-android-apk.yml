@@ -1,24 +1,7 @@
-name: Build MYHIKING Android APK
+name: Build registered MYHIKING first closed-test AAB candidate
 on:
   push:
-    branches: [build/android-apk-20261110, fix/gps-track-stability-20261113, feature/google-play-aab-20261113, fix/gps-route-gaps-20261114, fix/gps-distance-integrity-20261115, fix/gps-gap-reacquisition-20261116, feature/record-summary-accuracy-20261116, fix/saved-route-gpx-segments-20261116, fix/clear-previous-route-on-new-activity-20261116, fix/walking-time-autopause-accuracy-20261116, fix/gps-track-recovery-consistency-20261116, fix/notification-open-app-20261116, feature/tranggle-style-activity-map-20261116, fix/delete-record-clears-map-20261117, fix/gps-live-route-stability-20261117, fix/pace-time-consistency-20261117, fix/gps-zero-distance-20261117, fix/gps-reception-diagnostics-20261117, fix/gps-integrated-stability-20261117]
-  pull_request:
-    branches: [main, fix/gps-reception-diagnostics-20261117]
-  workflow_dispatch:
-    inputs:
-      build_target:
-        description: 'Preview APK/AAB or registered Google Play app AAB candidate'
-        type: choice
-        options: [preview, play-candidate]
-        default: preview
-      play_max_version_code:
-        description: 'Play Console highest previously uploaded version code (0 only if none)'
-        type: string
-        required: false
-      play_upload_certificate_sha256:
-        description: 'Play Console UPLOAD key certificate SHA-256 (public fingerprint, not app signing key)'
-        type: string
-        required: false
+    branches: [release/play-closed-test-20261223]
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -26,11 +9,15 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
-      - name: Select and verify build identity (preview by default)
+      - name: Confirm isolated first-upload candidate identity
         env:
-          REQUESTED_TARGET: ${{ inputs.build_target }}
-          PLAY_MAX_VERSION: ${{ inputs.play_max_version_code }}
-          PLAY_UPLOAD_SHA256: ${{ inputs.play_upload_certificate_sha256 }}
+          # Owner-provided Play Console screenshots show an empty bundle library
+          # and no upload-key section; this is a first-upload candidate, not a
+          # confirmation from Play that any upload certificate has been accepted.
+          REQUESTED_TARGET: play-first-candidate
+          PLAY_MAX_VERSION: '0'
+          # Pin the public SHA-256 digest from successful CI run 51217890491.
+          PLAY_UPLOAD_SHA256: 'efdc5331f89804ee2aec06fcd2e8ab7c4050fb023192d0ac519a7b78e5a1d29a'
         run: |
           set -euo pipefail
           echo "Build source: $GITHUB_SHA ($GITHUB_REF_NAME)"
@@ -752,7 +739,7 @@ jobs:
           SANGIL_KEY_PASSWORD: ${{ secrets.SANGIL_KEY_PASSWORD }}
         run: |
           if [ -z "$KEYSTORE_B64" ] || [ -z "$SANGIL_KEYSTORE_PASSWORD" ] || [ -z "$SANGIL_KEY_ALIAS" ] || [ -z "$SANGIL_KEY_PASSWORD" ]; then
-            if [ "$SANGIL_RELEASE_TARGET" = play-candidate ]; then
+            if [ "$SANGIL_RELEASE_TARGET" != preview ]; then
               echo "::error::Play candidate requires the configured upload keystore."
               exit 1
             fi
@@ -786,15 +773,15 @@ jobs:
             exit 1
           fi
           rm -f /tmp/sangil-signing-check.csr
-          if [ "$SANGIL_RELEASE_TARGET" = play-candidate ]; then
+          if [ "$SANGIL_RELEASE_TARGET" != preview ]; then
             CERT="$RUNNER_TEMP/sangil-upload-preflight.der"
             keytool -exportcert -keystore app/release-upload.jks -storepass:env SANGIL_KEYSTORE_PASSWORD -alias "$ACTUAL_ALIAS" -file "$CERT" || exit 1
             ACTUAL_SHA256=$(sha256sum "$CERT" | awk '{print $1}')
             if [ "$ACTUAL_SHA256" != "$SANGIL_EXPECTED_UPLOAD_SHA256" ]; then
-              echo "::error::Configured keystore does not match the confirmed Play Console upload key certificate."
+              echo "::error::Configured keystore does not match the previously verified CI upload certificate pin."
               exit 1
             fi
-            echo "Configured upload certificate matches confirmed Play Console fingerprint."
+            echo "Configured upload certificate matches the previous CI certificate pin; not yet registered by Play."
           fi
           echo "SANGIL_KEY_ALIAS=$ACTUAL_ALIAS" >> "$GITHUB_ENV"
           echo "enabled=true" >> "$GITHUB_OUTPUT"
@@ -965,9 +952,9 @@ jobs:
           APKSIG_JAR=$(find "$ANDROID_HOME/build-tools" -path '*/lib/apksigner.jar' -type f | sort -V | tail -1)
           test -s "$APKSIG_JAR"
           java --class-path "$APKSIG_JAR" scripts/VerifyReleaseSigning.java "$APK" "$AAB" "$CERT" | tee play-verification/signing.txt
-          if [ "$SANGIL_RELEASE_TARGET" = play-candidate ]; then
+          if [ "$SANGIL_RELEASE_TARGET" != preview ]; then
             grep -Fx "release_signer_sha256=$SANGIL_EXPECTED_UPLOAD_SHA256" play-verification/signing.txt
-            echo 'Verified against the supplied Play Console upload-key fingerprint. Candidate not uploaded; verify Console metadata and complete testing before submission.' >> play-verification/signing.txt
+            echo 'First-upload candidate: verified with previous CI certificate pin, NOT confirmed as the Play upload key. No upload yet. Confirm that Play accepts this key; perform closed testing before production.' >> play-verification/signing.txt
           else
             echo 'Preview validation only. Installed app signature and Play Console app signing identity require comparison.' >> play-verification/signing.txt
           fi
@@ -983,7 +970,7 @@ jobs:
           name: SANGIL-GOOGLE-PLAY-AAB-PREVIEW-NOT-FOR-SUBMISSION
           path: app/build/outputs/bundle/release/app-release.aab
       - uses: actions/upload-artifact@v4
-        if: steps.signing.outputs.enabled == 'true' && env.SANGIL_RELEASE_TARGET == 'play-candidate'
+        if: steps.signing.outputs.enabled == 'true' && env.SANGIL_RELEASE_TARGET == 'play-first-candidate'
         with:
-          name: SANGIL-REGISTERED-PLAY-APP-AAB-CANDIDATE
+          name: SANGIL-FIRST-CLOSED-TEST-AAB-CANDIDATE
           path: app/build/outputs/bundle/release/app-release.aab

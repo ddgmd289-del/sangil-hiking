@@ -10,6 +10,7 @@ import sys
 PLAY_PACKAGE = "kr.sangil.myhiking"
 PREVIEW_PACKAGE = PLAY_PACKAGE + ".preview"
 MAX_VERSION_CODE = 2_100_000_000
+FIRST_RELEASE_REF = "refs/heads/release/play-closed-test-20261223"
 
 
 def version_number(value, label, minimum):
@@ -36,10 +37,15 @@ def choose(env):
         if env.get("PLAY_MAX_VERSION") or env.get("PLAY_UPLOAD_SHA256"):
             raise ValueError("Play inputs are only accepted for Play candidate mode")
         package, code, suffix = PREVIEW_PACKAGE, run, "-preview"
-    elif target == "play-candidate":
-        if env.get("GITHUB_EVENT_NAME") != "workflow_dispatch":
-            raise ValueError("Play candidate mode requires a manual workflow dispatch")
+    elif target in ("play-candidate", "play-first-candidate"):
+        if target == "play-candidate":
+            if env.get("GITHUB_EVENT_NAME") != "workflow_dispatch":
+                raise ValueError("Play candidate mode requires a manual workflow dispatch")
+        elif env.get("GITHUB_EVENT_NAME") != "push" or env.get("GITHUB_REF") != FIRST_RELEASE_REF:
+            raise ValueError("First-upload candidate restricted to the dedicated release branch")
         highest = version_number(env.get("PLAY_MAX_VERSION"), "highest uploaded Play version code", 0)
+        if target == "play-first-candidate" and highest != 0:
+            raise ValueError("First-upload candidate requires an empty observed bundle library")
         expected_cert = normalize_cert(env.get("PLAY_UPLOAD_SHA256"))
         code = max(run, highest + 1)
         if code > MAX_VERSION_CODE:
@@ -66,3 +72,5 @@ if __name__ == "__main__":
     print("Build target:", out["SANGIL_RELEASE_TARGET"], out["SANGIL_APPLICATION_ID"], out["SANGIL_VERSION_NAME"])
     if out["SANGIL_RELEASE_TARGET"] == "play-candidate":
         print("Manual registered-app candidate only; no automatic Play upload.")
+    if out["SANGIL_RELEASE_TARGET"] == "play-first-candidate":
+        print("First-upload candidate: signer matched to previously verified CI key, NOT yet registered/confirmed by Play. No automatic upload.")

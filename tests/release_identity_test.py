@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from release_identity import choose, MAX_VERSION_CODE
+from release_identity import choose, MAX_VERSION_CODE, FIRST_RELEASE_REF
 
 class ReleaseIdentityTest(unittest.TestCase):
     def setUp(self):
@@ -40,6 +40,17 @@ class ReleaseIdentityTest(unittest.TestCase):
     def test_preview_rejects_play_inputs(self):
         with self.assertRaises(ValueError):
             choose(self.env | {"PLAY_MAX_VERSION": "0"})
+
+    def test_first_upload_isolated_branch(self):
+        result = self.play(REQUESTED_TARGET="play-first-candidate", GITHUB_EVENT_NAME="push", GITHUB_REF=FIRST_RELEASE_REF, PLAY_MAX_VERSION="0")
+        self.assertEqual(result["SANGIL_APPLICATION_ID"], "kr.sangil.myhiking")
+        self.assertEqual(result["SANGIL_VERSION_CODE"], "712")
+
+    def test_first_upload_fails_outside_branch_or_nonempty_library(self):
+        for extras in ({"GITHUB_REF": "refs/heads/main"}, {"PLAY_MAX_VERSION": "1"}, {"GITHUB_EVENT_NAME": "workflow_dispatch"}):
+            args = {"REQUESTED_TARGET": "play-first-candidate", "GITHUB_EVENT_NAME": "push", "GITHUB_REF": FIRST_RELEASE_REF, "PLAY_MAX_VERSION": "0"} | extras
+            with self.subTest(extras=extras), self.assertRaises(ValueError):
+                self.play(**args)
 
     def test_unknown_target(self):
         with self.assertRaises(ValueError):
