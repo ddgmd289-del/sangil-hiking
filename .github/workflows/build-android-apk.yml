@@ -56,7 +56,33 @@ jobs:
         with:
           gradle-version: '8.11.1'
       - name: Install Android 16 SDK for Play submission
-        run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$RUNNER_TEMP/android-sdk}}"
+          mkdir -p "$SDK_ROOT"
+          SDK_MANAGER=$(command -v sdkmanager || true)
+          if [ -z "$SDK_MANAGER" ]; then
+            SDK_MANAGER=$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager 2>/dev/null | sort -V | tail -1 || true)
+          fi
+          if [ -z "$SDK_MANAGER" ]; then
+            # Official, checksum-pinned Android SDK command line tools for bare runners.
+            TOOLS_ZIP="$RUNNER_TEMP/android-commandline-tools.zip"
+            curl --fail --location --retry 3 --connect-timeout 30 --max-time 300 https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip -o "$TOOLS_ZIP"
+            echo '4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583  '"$TOOLS_ZIP" | sha256sum --check -
+            mkdir -p "$RUNNER_TEMP/android-tools-extract" "$SDK_ROOT/cmdline-tools"
+            unzip -q "$TOOLS_ZIP" -d "$RUNNER_TEMP/android-tools-extract"
+            mv "$RUNNER_TEMP/android-tools-extract/cmdline-tools" "$SDK_ROOT/cmdline-tools/15859902"
+            SDK_MANAGER="$SDK_ROOT/cmdline-tools/15859902/bin/sdkmanager"
+          fi
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$(dirname "$SDK_MANAGER")" >> "$GITHUB_PATH"
+          # sdkmanager can close stdin after accepting all licences; do not treat yes's SIGPIPE as install failure.
+          (set +o pipefail; yes | "$SDK_MANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null)
+          "$SDK_MANAGER" --sdk_root="$SDK_ROOT" 'platforms;android-36' 'build-tools;36.0.0' 'build-tools;35.0.0' 'platform-tools'
+          test -s "$SDK_ROOT/platforms/android-36/android.jar"
+          test -x "$SDK_ROOT/build-tools/36.0.0/aapt"
+          echo "Android SDK 36 ready"
       # Preview package stays unchanged. A permanent release signing key is required for in-place updates.
       # Never store keystores or passwords in the repository.
       - name: Generate Android project
@@ -178,7 +204,7 @@ jobs:
               compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
               kotlinOptions { jvmTarget = "17" }
           }
-          dependencies { implementation("androidx.core:core:1.15.0") }
+          dependencies { implementation("androidx.core:core:1.15.0"); testImplementation("junit:junit:4.13.2") }
           EOF
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
@@ -658,8 +684,9 @@ jobs:
           src = Path('app/src/main/java/kr/sangil/myhiking/MainActivity.kt').read_text()
           fn = re.search(r'private fun calculateSteps\([^\n]+\n[^\n]+\n\s*\}', src)
           assert fn
-          Path('/tmp/StepRegression.kt').write_text(fn.group(0) + """
-          fun main() {
+          tests=Path('app/src/test/java/kr/sangil/myhiking'); tests.mkdir(parents=True,exist_ok=True)
+          (tests/'StepRegressionTest.kt').write_text('package kr.sangil.myhiking\nimport org.junit.Test\n' + fn.group(0) + """
+          class StepRegressionTest { @Test fun productionCalculator() {
               check(calculateSteps(0, true, true, -1, 500) == 0L)
               check(calculateSteps(100, true, true, 500, 520) == 120L)
               check(calculateSteps(100, true, true, 520, 520) == 100L)
@@ -667,11 +694,10 @@ jobs:
               check(calculateSteps(100, true, true, 520, 10) == 100L)
               check(calculateSteps(0, false, true, 520, 900) == 0L)
               println("Step calculation regression passed")
-          }
+          } }
           """)
           PY
-          kotlinc /tmp/StepRegression.kt -include-runtime -d /tmp/StepRegression.jar
-          java -jar /tmp/StepRegression.jar
+          gradle --no-daemon :app:testDebugUnitTest
       - name: Verify permission grant never starts an unrequested trip
         run: |
           python3 - <<'PY'
