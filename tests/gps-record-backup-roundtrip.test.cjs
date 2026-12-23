@@ -1,0 +1,13 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const html=fs.readFileSync('index.html','utf8');
+const start=html.indexOf('function validateRecordBackup('),end=html.indexOf("$('#restoreRecords').addEventListener",start);
+assert.ok(start>=0&&end>start);const ctx=vm.createContext({});vm.runInContext(html.slice(start,end),ctx);
+const record={id:1760000000000,started:1760000000000,points:[{lat:35,lon:128,t:1760000000000}],distance:1.33};
+const existing={...record,id:123};const payload={format:'sangil-records',version:1,records:[record,record,{...record,id:'123'},{...record,id:'old-record'}]};
+const full=ctx.validateRecordBackup(JSON.parse(JSON.stringify(payload)));assert.equal(full.length,4,'own numeric ID export is restorable');
+const added=ctx.mergeRecordBackup([existing],full);assert.equal(added.length,2,'duplicates within backup and existing numeric/string variants skipped');assert.equal(added[0].distance,1.33);assert.equal(added[1].id,'old-record');assert.equal(existing.id,123);
+assert.equal(ctx.validateRecordBackup([record]).length,1,'legacy raw array export is restorable');
+for(const lat of [null,'',true,'bad',91])assert.throws(()=>ctx.validateRecordBackup([{...record,points:[{lat,lon:128}]}]));
+assert.throws(()=>ctx.validateRecordBackup([{...record,id:false}]));assert.throws(()=>ctx.validateRecordBackup({format:'wrong',records:[record]}));
+const downloadStart=html.indexOf('function download('),downloadEnd=html.indexOf('function ',downloadStart+10);let native=[];const d={window:{SangilNative:{saveDocument:(...args)=>native.push(args)}},toast(){}};vm.runInNewContext(html.slice(downloadStart,downloadEnd),d);d.download('기록.json','{"test":1}','application/json');assert.deepEqual(native,[['기록.json','{"test":1}','application/json']]);
+console.log('Record backup round-trip with numeric IDs and Android document bridge: PASS');

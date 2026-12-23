@@ -1,0 +1,11 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const html=fs.readFileSync('index.html','utf8'),workflow=fs.readFileSync('.github/workflows/build-android-apk.yml','utf8');
+const start=html.indexOf('function requestLocation(){'),end=html.indexOf('function updateWorkoutSteps()',start);
+let starts=0,watches=0,singles=0;const ctx={trip:null,watchId:null,window:{SangilNative:{startTracking:()=>starts++}},navigator:{geolocation:{getCurrentPosition:()=>singles++,watchPosition:()=>{watches++;return 1}}},isSecureContext:true,$:()=>({textContent:''}),toast(){},onFix(){},geoError(){}};
+vm.runInNewContext(html.slice(start,end),ctx);ctx.requestLocation();assert.equal(starts,0);assert.equal(watches,0);assert.equal(singles,1,'idle map lookup is a one-shot request');
+ctx.trip={state:'paused',pauseReason:'manual',demo:false};ctx.requestLocation();assert.equal(starts,0,'manual pause cannot restart native service');assert.equal(watches,0);
+ctx.trip={state:'running',demo:true};ctx.requestLocation();assert.equal(starts,0,'demo does not start native recording');
+ctx.trip={state:'running',demo:false};ctx.requestLocation();assert.equal(starts,1);assert.equal(watches,1);
+let locate=0;ctx.window.SangilNative.locateOnce=()=>locate++;ctx.trip=null;ctx.requestLocation();assert.equal(locate,1,'Android uses the one-shot bridge without starting the service');assert.equal(starts,1);ctx.trip={state:'paused',pauseReason:'manual',demo:false};ctx.requestLocation();assert.equal(locate,2);assert.equal(starts,1);
+assert.match(workflow,/fun pauseTracking\(\).*startAfterPermission = false/);assert.match(workflow,/fun stopTracking\(\).*startAfterPermission = false/);assert.match(workflow,/Intent\.ACTION_CREATE_DOCUMENT/);assert.match(workflow,/Intent\.ACTION_OPEN_DOCUMENT/);
+console.log('GPS request lifecycle / pending permission cancellation: PASS');
