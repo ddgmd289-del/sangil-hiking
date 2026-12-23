@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from release_identity import choose, MAX_VERSION_CODE, FIRST_RELEASE_REF
+from release_identity import choose, MAX_VERSION_CODE, FIRST_RELEASE_REF, COURSE_TEST_REF
 
 class ReleaseIdentityTest(unittest.TestCase):
     def setUp(self):
@@ -51,6 +51,15 @@ class ReleaseIdentityTest(unittest.TestCase):
             args = {"REQUESTED_TARGET": "play-first-candidate", "GITHUB_EVENT_NAME": "push", "GITHUB_REF": FIRST_RELEASE_REF, "PLAY_MAX_VERSION": "0"} | extras
             with self.subTest(extras=extras), self.assertRaises(ValueError):
                 self.play(**args)
+
+    def test_course_update_isolated_and_newer(self):
+        args = {"REQUESTED_TARGET": "play-update-candidate", "GITHUB_EVENT_NAME": "push", "GITHUB_REF": COURSE_TEST_REF, "PLAY_MAX_VERSION": "715"}
+        result = self.play(**args)
+        self.assertEqual(result["SANGIL_APPLICATION_ID"], "kr.sangil.myhiking")
+        self.assertEqual(result["SANGIL_VERSION_CODE"], "716")
+        for extra in ({"PLAY_MAX_VERSION": "714"}, {"GITHUB_REF": FIRST_RELEASE_REF}, {"GITHUB_EVENT_NAME": "workflow_dispatch"}):
+            with self.assertRaises(ValueError):
+                self.play(**(args | extra))
 
     def test_unknown_target(self):
         with self.assertRaises(ValueError):
