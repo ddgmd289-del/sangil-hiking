@@ -1,0 +1,88 @@
+name: Record Play location FGS demonstration
+on:
+  push:
+    branches: [evidence/play-fgs-715-20261223]
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Download exact registered AAB
+        uses: actions/download-artifact@v4
+        with:
+          name: SANGIL-FIRST-CLOSED-TEST-AAB-CANDIDATE
+          run-id: 51223249190
+          github-token: ${{ github.token }}
+          path: play-aab
+      - name: Verify exact AAB and make emulator-only APK
+        run: |
+          set -euo pipefail
+          echo 'aca613d8bf6de1e0092bca18898fdbbe69f500cb4a32bb818a5fc7c7d5be0729  play-aab/app-release.aab' | sha256sum --check
+          curl -fL --retry 3 --connect-timeout 30 --max-time 180 https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar -o /tmp/bundletool.jar
+          echo 'a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29  /tmp/bundletool.jar' | sha256sum -c -
+          keytool -genkeypair -keystore /tmp/emulator-only.p12 -storetype PKCS12 -storepass emulator-only -keypass emulator-only -alias emulator -keyalg RSA -keysize 2048 -validity 30 -dname 'CN=Emulator Test Only' >/dev/null 2>&1
+          java -jar /tmp/bundletool.jar build-apks --bundle=play-aab/app-release.aab --output=/tmp/demo.apks --mode=universal --ks=/tmp/emulator-only.p12 --ks-key-alias=emulator --ks-pass=pass:emulator-only --key-pass=pass:emulator-only
+          unzip -p /tmp/demo.apks universal.apk > /tmp/demo.apk
+          test -s /tmp/demo.apk
+      - name: Install Android emulator image
+        run: |
+          set -euo pipefail
+          test -e /dev/kvm || { echo "::error::KVM unavailable; a physical device recording is required"; exit 1; }
+          sudo chmod a+rw /dev/kvm
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$RUNNER_TEMP/android-sdk}}"
+          mkdir -p "$SDK_ROOT"
+          SDK_MANAGER=$(command -v sdkmanager || true)
+          if [ -z "$SDK_MANAGER" ]; then
+            SDK_MANAGER=$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager 2>/dev/null | sort -V | tail -1 || true)
+          fi
+          if [ -z "$SDK_MANAGER" ]; then
+            curl --fail --location --retry 3 --silent --show-error https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip -o /tmp/android-tools.zip
+            echo '4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583  /tmp/android-tools.zip' | sha256sum -c -
+            mkdir -p /tmp/android-tools "$SDK_ROOT/cmdline-tools"
+            unzip -q /tmp/android-tools.zip -d /tmp/android-tools
+            mv /tmp/android-tools/cmdline-tools "$SDK_ROOT/cmdline-tools/15859902"
+            SDK_MANAGER="$SDK_ROOT/cmdline-tools/15859902/bin/sdkmanager"
+          fi
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$(dirname "$SDK_MANAGER")" >> "$GITHUB_PATH"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          echo "$SDK_ROOT/emulator" >> "$GITHUB_PATH"
+          (set +o pipefail; yes | "$SDK_MANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null)
+          "$SDK_MANAGER" --sdk_root="$SDK_ROOT" 'platform-tools' 'emulator' 'system-images;android-35;google_apis;x86_64'
+          echo no | "$(dirname "$SDK_MANAGER")/avdmanager" create avd -n sangil-demo -k 'system-images;android-35;google_apis;x86_64' -d 'pixel_6' --force
+      - name: Boot clean emulator
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          nohup emulator -avd sangil-demo -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -accel on > evidence/emulator.log 2>&1 &
+          timeout 360 bash -c 'adb wait-for-device; until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 3; done'
+          adb shell wm size 720x1280
+          adb shell wm density 270
+          adb shell input keyevent 82
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          adb shell cmd location set-location-enabled true
+          adb install -g /tmp/demo.apk
+      - name: Actual Android app UI and location service recording
+        run: python3 scripts/capture_play_fgs.py
+      - name: Record provenance
+        if: always()
+        run: |
+          mkdir -p evidence
+          printf 'Source AAB: 1.2.715 / versionCode 715 / kr.sangil.myhiking\nSHA256: aca613d8bf6de1e0092bca18898fdbbe69f500cb4a32bb818a5fc7c7d5be0729\nActual Android emulator screen recording; simulated location inputs; emulator-only APK signing for execution, no store upload or physical GPS claim.\n' > evidence/source.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: SANGIL-715-EMULATOR-FGS-EVIDENCE
+          path: evidence/
+          if-no-files-found: warn
