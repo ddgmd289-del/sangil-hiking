@@ -895,6 +895,45 @@ jobs:
               assert 'base/manifest/AndroidManifest.xml' in z.namelist()
           print('AAB assets and source revision verified; PREVIEW ONLY, NOT FOR PLAY SUBMISSION')
           PY
+      - name: Validate AAB structure, package, version and actual signing certificates
+        if: steps.signing.outputs.enabled == 'true'
+        env:
+          SANGIL_KEYSTORE_PASSWORD: ${{ secrets.SANGIL_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          AAB=app/build/outputs/bundle/release/app-release.aab
+          APK=app/build/outputs/apk/release/app-release.apk
+          TOOL="$RUNNER_TEMP/bundletool-all-1.18.3.jar"
+          curl --fail --location --retry 3 --connect-timeout 30 --max-time 180 https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar -o "$TOOL"
+          echo 'a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29  '"$TOOL" | sha256sum --check -
+          java -jar "$TOOL" validate --bundle="$AAB"
+          mkdir -p play-verification
+          java -jar "$TOOL" dump manifest --bundle="$AAB" --module=base > play-verification/manifest.xml
+          python3 - <<'PY'
+          import os, xml.etree.ElementTree as ET
+          root=ET.parse('play-verification/manifest.xml').getroot()
+          ns='{http://schemas.android.com/apk/res/android}'
+          assert root.attrib['package']=='kr.sangil.myhiking.preview', root.attrib['package']
+          assert int(root.attrib[ns+'versionCode'])==int(os.environ['GITHUB_RUN_NUMBER'])
+          assert root.find('uses-sdk').attrib[ns+'targetSdkVersion']=='36'
+          permissions={node.attrib.get(ns+'name') for node in root.findall('uses-permission')}
+          assert 'android.permission.FOREGROUND_SERVICE_LOCATION' in permissions
+          assert 'android.permission.ACCESS_BACKGROUND_LOCATION' not in permissions
+          print('AAB manifest verified: preview package, versionCode, target API 36, location scope')
+          PY
+          # Export only the public certificate; never print or upload the keystore/password.
+          CERT="$RUNNER_TEMP/sangil-upload-cert.der"
+          keytool -exportcert -keystore app/release-upload.jks -storepass:env SANGIL_KEYSTORE_PASSWORD -alias "$SANGIL_KEY_ALIAS" -file "$CERT"
+          APKSIG_JAR=$(find "$ANDROID_HOME/build-tools" -path '*/lib/apksigner.jar' -type f | sort -V | tail -1)
+          test -s "$APKSIG_JAR"
+          java --class-path "$APKSIG_JAR" scripts/VerifyReleaseSigning.java "$APK" "$AAB" "$CERT" | tee play-verification/signing.txt
+          sha256sum "$APK" "$AAB" >> play-verification/signing.txt
+          echo 'Preview validation only. Installed app signature and Play Console app signing identity require comparison.' >> play-verification/signing.txt
+      - uses: actions/upload-artifact@v4
+        if: steps.signing.outputs.enabled == 'true'
+        with:
+          name: SANGIL-PLAY-AAB-VALIDATION-REPORT
+          path: play-verification/
       - uses: actions/upload-artifact@v4
         if: steps.signing.outputs.enabled == 'true'
         with:
